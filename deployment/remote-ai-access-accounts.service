@@ -1,0 +1,33 @@
+[Unit]
+Description=Remote AI Access Django Accounts Center
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/remote-ai-access/accounts-center
+EnvironmentFile=/opt/remote-ai-access/accounts-center/.env
+ExecStart=/opt/remote-ai-access/accounts-center/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:8790 --workers 2 --access-logfile - --error-logfile -
+Restart=always
+RestartSec=3
+User=raa-accounts
+Group=raa-accounts
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+ReadWritePaths=/opt/remote-ai-access/accounts-center/data /opt/remote-ai-access/accounts-center/staticfiles
+
+[Install]
+WantedBy=multi-user.target

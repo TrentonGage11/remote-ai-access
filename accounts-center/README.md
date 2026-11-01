@@ -34,6 +34,11 @@ For production, bind the service to loopback or a Unix socket behind the TLS
 proxy, set `ACCOUNT_CENTER_TRUSTED_PROXY_IPS` to that proxy's address, and
 provide `X-Real-IP` from the proxy. Do not trust arbitrary forwarded headers.
 
+Deployment templates live in `deployment/remote-ai-access-accounts.service` and
+`apache/remote-ai-access-accounts.tg11.org.conf`. The Apache template overwrites
+both forwarded headers and proxies only to loopback. The service account needs
+write access only to `data/` and `staticfiles/`.
+
 The bootstrap command never accepts a password on the command line. It creates
 or updates the admin account and prompts locally when a password is needed.
 
