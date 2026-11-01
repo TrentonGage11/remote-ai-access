@@ -2662,9 +2662,11 @@ async function pollGitRecipeTriggers() {
         continue;
       }
       if (!schedule.gitPendingFingerprint || now - Date.parse(schedule.gitPendingSince || 0) < debounceMs) continue;
+      if (schedule.gitTriggerInFlight) continue;
       const previousJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
       if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) continue;
       schedule.lastGitChangeAt = new Date(now).toISOString();
+      schedule.gitTriggerInFlight = true;
       await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
       await saveAgentRecipeSchedules();
     } catch (error) {
@@ -2712,13 +2714,20 @@ async function finishScheduledAgentRecipeJob(job) {
   if (!schedule) return;
   schedule.lastJobStatus = job.status;
   schedule.lastCompletedAt = new Date().toISOString();
+  schedule.gitTriggerInFlight = false;
   if (schedule.gitChange?.enabled) {
     const snapshot = await workspaceGitFingerprint(schedule.workspaceCode).catch(() => null);
     if (snapshot) {
-      schedule.gitChangeFingerprint = snapshot.fingerprint;
+      const started = String(job.gitStartFingerprint || "");
+      schedule.gitChangeFingerprint = started && started !== snapshot.fingerprint ? started : snapshot.fingerprint;
       schedule.gitHead = snapshot.head;
-      schedule.gitPendingFingerprint = null;
-      schedule.gitPendingSince = null;
+      if (started && started !== snapshot.fingerprint) {
+        schedule.gitPendingFingerprint = snapshot.fingerprint;
+        schedule.gitPendingSince = new Date().toISOString();
+      } else {
+        schedule.gitPendingFingerprint = null;
+        schedule.gitPendingSince = null;
+      }
     }
   }
   await saveAgentRecipeSchedules();
@@ -2753,6 +2762,10 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
   } else {
     const context = workspaceContextForCode(schedule.workspaceCode);
     await workspaceContextStore.run(context, async () => {
+      let gitStartFingerprint = "";
+      if (schedule.gitChange?.enabled) {
+        gitStartFingerprint = (await workspaceGitFingerprint(schedule.workspaceCode).catch(() => null))?.fingerprint || "";
+      }
       const syntheticReq = {
         body: {
           provider: schedule.provider,
@@ -2769,6 +2782,7 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
       };
       const job = enqueueChatJob(syntheticReq);
       job.scheduleId = schedule.id;
+      job.gitStartFingerprint = gitStartFingerprint;
       schedule.lastJobId = job.id;
       schedule.lastJobStatus = job.status;
       schedule.lastRunAt = new Date().toISOString();
@@ -2799,7 +2813,7 @@ async function loadAgentRecipeSchedules() {
     const parsed = JSON.parse(raw);
     for (const item of Array.isArray(parsed?.schedules) ? parsed.schedules : []) {
       if (!item?.id || !item?.workspaceCode || !item?.prompt) continue;
-      const schedule = { ...item, gitChange: normalizeGitChangeTrigger(item.gitChange), timer: null };
+      const schedule = { ...item, gitChange: normalizeGitChangeTrigger(item.gitChange), gitTriggerInFlight: false, timer: null };
       if (schedule.gitChange?.enabled) {
         schedule.nextRunAt = null;
       } else if (schedule.enabled && (!schedule.nextRunAt || Date.parse(schedule.nextRunAt) <= Date.now())) {
@@ -11348,7 +11362,7 @@ app.post("/api/files/bundles/restore", async (req, res) => {
       const { absolute } = resolveSandboxPath(rel);
       await assertNoSymlinkAncestors(absolute);
     }
-    if (selected.size > 0) await createManualSnapshot("pre-bundle-restore");
+    const preRestoreSnapshot = selected.size > 0 ? await createManualSnapshot("pre-bundle-restore") : null;
     const restored = [];
     const skipped = [];
     const originals = new Map();
@@ -11380,19 +11394,29 @@ app.post("/api/files/bundles/restore", async (req, res) => {
     if (restored.length > 0) await commitSandboxSnapshot(`restore workspace bundle (${restored.length} file(s))`, restored);
     const metadata = bundle.metadata && typeof bundle.metadata === "object" ? bundle.metadata : {};
     const metadataRestored = { recipes: 0, audit: 0, snapshots: 0, gitHistory: false };
+    let importedRefNamespace = "";
     if (restoreMetadata.gitHistory === true && metadata.gitBundle?.content) {
-      const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-git-restore-"));
-      const bundlePath = path.join(tempRoot, "workspace.bundle");
       try {
+        const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-git-restore-"));
+        const bundlePath = path.join(tempRoot, "workspace.bundle");
         await fsp.writeFile(bundlePath, Buffer.from(metadata.gitBundle.content, "base64"));
         const verified = await runGit(["bundle", "verify", bundlePath], true);
         if (verified.code) throw new Error("Git history bundle failed verification");
-        const importNamespace = `refs/raa-import/${randomBytes(8).toString("hex")}/heads/*`;
-        const fetched = await runGit(["-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, `refs/heads/*:${importNamespace}`], true);
+        importedRefNamespace = `refs/raa-import/${randomBytes(8).toString("hex")}`;
+        const fetched = await runGit(["-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, `refs/heads/*:${importedRefNamespace}/heads/*`], true);
         if (fetched.code) throw new Error(String(fetched.stderr || "Git history import failed"));
         metadataRestored.gitHistory = true;
-      } finally {
         await fsp.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+      } catch (error) {
+        for (const rel of restored) {
+          const { absolute } = resolveSandboxPath(rel);
+          if (originals.has(rel)) await fsp.writeFile(absolute, originals.get(rel)).catch(() => {});
+          else await fsp.rm(absolute, { force: true }).catch(() => {});
+        }
+        if (preRestoreSnapshot?.hash) {
+          await runGit(["reset", "--hard", preRestoreSnapshot.hash], true).catch(() => {});
+        }
+        throw error;
       }
     }
     if (restoreMetadata.recipes === true && Array.isArray(metadata.recipes)) {

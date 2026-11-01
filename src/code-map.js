@@ -21,12 +21,29 @@ function addSymbol(symbols, kind, name, line, exported = false) {
   symbols.push({ kind, name: clean.slice(0, 200), line, exported: Boolean(exported) });
 }
 
+function maskCommentsAndStrings(source) {
+  return String(source || "")
+    .replace(/\/\*[\s\S]*?\*\//g, (value) => value.replace(/[^\n]/g, " "))
+    .replace(/(^|\s)\/\/.*$/gm, (value) => value.replace(/[^\n]/g, " "))
+    .replace(/(^|\s)#.*$/gm, (value) => value.replace(/[^\n]/g, " "))
+    .replace(/(['"`])(?:\\.|(?!\1)[\s\S])*?\1/g, (value) => value.replace(/[^\n]/g, " "));
+}
+
+function stripComments(source) {
+  return String(source || "")
+    .replace(/\/\*[\s\S]*?\*\//g, (value) => value.replace(/[^\n]/g, " "))
+    .replace(/(^|\s)\/\/.*$/gm, (value) => value.replace(/[^\n]/g, " "))
+    .replace(/(^|\s)#.*$/gm, (value) => value.replace(/[^\n]/g, " "));
+}
+
 function parseSource(source, extension) {
   const symbols = [];
   const imports = [];
   const dependencies = [];
   let parser = "bounded-regex";
-  const lines = String(source || "").split(/\r?\n/);
+  const rawSource = String(source || "");
+  const lines = maskCommentsAndStrings(rawSource).split(/\r?\n/);
+  const importSource = stripComments(rawSource);
   const addMatches = (regex, kind, exported = false) => {
     lines.forEach((line, index) => {
       if (line.length > 2048) return;
@@ -45,30 +62,41 @@ function parseSource(source, extension) {
     }
     addMatches(/\b(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g, "function");
     addMatches(/\b(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/g, "class");
+    addMatches(/\b(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/g, "type");
     addMatches(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, "function");
     addMatches(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g, "function");
-    lines.forEach((line, index) => {
-      if (line.length > 4096) return;
-      const matches = [
-        ...line.matchAll(/\bimport\s+(?:.+?\s+from\s+)?["']([^"']+)["']/g),
-        ...line.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
-        ...line.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)
-      ];
-      for (const match of matches) { const item = { source: match[1].slice(0, 300), line: index + 1 }; imports.push(item); dependencies.push(item.source); }
-    });
+    const addImport = (match, offset) => {
+      const sourceName = String(match[1] || "").slice(0, 300);
+      if (!sourceName) return;
+      const line = importSource.slice(0, offset).split(/\r?\n/).length;
+      const item = { source: sourceName, line };
+      imports.push(item); dependencies.push(sourceName);
+    };
+    for (const match of importSource.matchAll(/\bimport\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/\bexport\s+(?:\*\s+(?:as\s+\w+\s+)?|\{[\s\S]*?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");
     lines.forEach((line, index) => {
-      const match = line.match(/^\s*(?:from\s+([^\s]+)\s+import|import\s+([^\s#]+))/);
-      if (match) { const item = { source: match[1] || match[2], line: index + 1 }; imports.push(item); dependencies.push(item.source); }
+      const match = line.match(/^\s*(?:from\s+([^\s]+)\s+import|import\s+(.+))/);
+      if (match) {
+        const sources = (match[1] || match[2]).split(",").map((item) => item.trim().split(/\s+/)[0]).filter(Boolean);
+        for (const sourceName of sources) { const item = { source: sourceName, line: index + 1 }; imports.push(item); dependencies.push(sourceName); }
+      }
     });
   } else if ([".go", ".rs", ".java", ".rb", ".php"].includes(extension)) {
     addMatches(/\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/g, "function");
     addMatches(/\b(?:class|struct|trait|interface|module)\s+([A-Za-z_]\w*)/g, "class");
+    let inGoImports = false;
     lines.forEach((line, index) => {
+      if (/^\s*import\s*\(/.test(line)) { inGoImports = true; return; }
+      if (inGoImports && /^\s*\)/.test(line)) { inGoImports = false; return; }
       const match = line.match(/^\s*(?:use|import|require|include)\s*[\("']?([^\)"';\s]+)/);
-      if (match) { const item = { source: match[1], line: index + 1 }; imports.push(item); dependencies.push(item.source); }
+      const goMatch = inGoImports ? line.match(/["']([^"']+)["']/) : null;
+      const sourceName = goMatch?.[1] || match?.[1];
+      if (sourceName && sourceName !== "(") { const item = { source: sourceName, line: index + 1 }; imports.push(item); dependencies.push(sourceName); }
     });
   }
   return { parser, symbols: symbols.slice(0, 500), imports: imports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
