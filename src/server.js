@@ -5877,8 +5877,14 @@ async function createNotification(req, message, level = "info", metadata = null)
 
 function visibleNotifications(req, limit = 50) {
   const workspaceCode = getWorkspaceContext().code;
+  const ownerSub = requestOwnerSub(req);
   return notificationStore
-    .filter((item) => (req?.basicAuthAuthenticated || item.workspaceCode === workspaceCode) && resourceOwnerAllowed(req, item))
+    .filter((item) => {
+      if (item.workspaceCode !== workspaceCode && !req?.basicAuthAuthenticated) return false;
+      if (req?.basicAuthAuthenticated) return true;
+      return Boolean(ownerSub && item.ownerSub && String(item.ownerSub).trim().toLowerCase() === ownerSub
+        && ownerCanRunWorkspace(ownerSub, workspaceCode));
+    })
     .slice(0, limit);
 }
 
@@ -9259,10 +9265,18 @@ app.post("/api/admin/ownership/assign", async (req, res) => {
     if (resource === "schedule") {
       updated = agentRecipeScheduleStore.get(id);
       if (!updated || updated.workspaceCode !== workspaceCode) return res.status(404).json({ error: "schedule not found" });
+      if (updated.kind === "once" && updated.lastJobStatus === "completed") {
+        return res.status(409).json({ error: "completed one-shot schedules cannot be re-run" });
+      }
+      const wasOwnerRevoked = updated.lastJobStatus === "owner-revoked";
       updated.ownerSub = ownerSub;
-      if (updated.lastJobStatus === "owner-revoked") updated.lastJobStatus = null;
-      updated.enabled = true;
-      updated.nextRunAt = updated.gitChange?.enabled ? null : calculateNextRunAt(updated, Date.now());
+      if (wasOwnerRevoked) {
+        updated.lastJobStatus = null;
+        updated.enabled = true;
+        updated.nextRunAt = updated.gitChange?.enabled ? null : calculateNextRunAt(updated, Date.now());
+      } else if (updated.enabled && !updated.gitChange?.enabled) {
+        updated.nextRunAt = calculateNextRunAt(updated, Date.now());
+      }
       armAgentRecipeSchedule(updated);
       await saveAgentRecipeSchedules();
     } else if (resource === "job") {
@@ -9889,6 +9903,9 @@ async function generateChatResponseCore(req) {
 }
 
 async function generateChatResponse(req) {
+  const context = getWorkspaceContext();
+  const ownerSub = requestOwnerSub(req);
+  if (ownerSub) context.ownerSub = ownerSub;
   await enforceUsageHardLimits();
   const startedAt = Date.now();
   try {
@@ -10154,6 +10171,9 @@ app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
   if (job.workspaceCode !== getWorkspaceContext().code) {
     return res.status(403).json({ error: "subagent belongs to a different workspace" });
   }
+  if (!resourceOwnerAllowed(req, job)) {
+    return res.status(403).json({ error: "subagent belongs to a different account" });
+  }
   if (job.role !== "coding" || job.status !== "awaiting_approval") {
     return res.status(409).json({ error: "only pending coding subagents can be approved", job: publicSubagentJob(job) });
   }
@@ -10188,6 +10208,9 @@ app.post("/api/chat/subagents/:subagentId/tdd-approve", async (req, res) => {
     if (job.workspaceCode !== getWorkspaceContext().code) {
       return res.status(403).json({ error: "subagent belongs to a different workspace" });
     }
+    if (!resourceOwnerAllowed(req, job)) {
+      return res.status(403).json({ error: "subagent belongs to a different account" });
+    }
     if (job.role !== "coding" || !job.tdd) {
       return res.status(409).json({ error: "this coding child does not have a TDD workflow", job: publicSubagentJob(job) });
     }
@@ -10206,6 +10229,9 @@ app.patch("/api/chat/subagents/:subagentId/acceptance", async (req, res) => {
     if (!job) return res.status(404).json({ error: "subagent not found" });
     if (job.workspaceCode !== getWorkspaceContext().code) {
       return res.status(403).json({ error: "subagent belongs to a different workspace" });
+    }
+    if (!resourceOwnerAllowed(req, job)) {
+      return res.status(403).json({ error: "subagent belongs to a different account" });
     }
     if (job.status !== "completed" || !job.result) {
       return res.status(409).json({ error: "only completed subagent output can be reviewed" });
