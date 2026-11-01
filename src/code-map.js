@@ -86,12 +86,13 @@ function parseSource(source, extension) {
   const lines = maskCommentsAndStrings(rawSource, extension).split(/\r?\n/);
   const importSource = stripComments(rawSource);
   const addMatches = (regex, kind, exported = false) => {
-    lines.forEach((line, index) => {
-      if (line.length > 2048) return;
+    for (let index = 0; index < lines.length && symbols.length < 500; index += 1) {
+      const line = lines[index];
+      if (line.length > 2048) continue;
       let match;
       while ((match = regex.exec(line))) addSymbol(symbols, kind, match[1], index + 1, exported || /^\s*export\b/.test(line), symbolKeys);
       regex.lastIndex = 0;
-    });
+    }
   };
 
   if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension)) {
@@ -123,10 +124,10 @@ function parseSource(source, extension) {
     };
     const lineOffsets = [0];
     for (let index = 0; index < importSource.length; index += 1) if (importSource[index] === "\n") lineOffsets.push(index + 1);
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
-    for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
-    for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?\s+from\s+|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
+    for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
+    for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?\s+from\s+|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");
@@ -175,7 +176,8 @@ export async function buildCodeMap(rootPath, options = {}, fsOps = fsp) {
   const files = (await collectFiles(root, fsOps, extensions)).slice(0, maxFiles);
   const entries = [];
   let skipped = 0;
-  for (const file of files) {
+  for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
+    const file = files[fileIndex];
     try {
       const stat = await fsOps.stat(file);
       if (stat.size > MAX_FILE_BYTES) { skipped += 1; continue; }
@@ -186,6 +188,7 @@ export async function buildCodeMap(rootPath, options = {}, fsOps = fsp) {
       if (["EACCES", "ENOENT", "EPERM"].includes(error?.code)) { skipped += 1; continue; }
       throw error;
     }
+    if ((fileIndex + 1) % 25 === 0) await new Promise((resolve) => setImmediate(resolve));
   }
   return { version: 1, generatedAt: new Date().toISOString(), root: root, files: entries, fileCount: entries.length, skippedCount: skipped };
 }
