@@ -15,6 +15,9 @@ until the OIDC handoff and workspace-owner migration are verified.
   enabled later when the production dependency is installed.
 - SQLite is suitable for the current single-server deployment. Move to
   PostgreSQL before multi-instance SaaS operation.
+- The account center has not been deployed yet, so the initial migration is
+  intentionally kept as a clean squashed schema. Once deployed, never rewrite
+  an applied migration; add a new migration for every schema change.
 
 ## Local setup
 
@@ -26,6 +29,10 @@ python manage.py migrate
 python manage.py bootstrap_admin --email gage@tg11.org
 python manage.py runserver 127.0.0.1:8790
 ```
+
+For production, bind the service to loopback or a Unix socket behind the TLS
+proxy, set `ACCOUNT_CENTER_TRUSTED_PROXY_IPS` to that proxy's address, and
+provide `X-Real-IP` from the proxy. Do not trust arbitrary forwarded headers.
 
 The bootstrap command never accepts a password on the command line. It creates
 or updates the admin account and prompts locally when a password is needed.

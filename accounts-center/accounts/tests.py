@@ -1,8 +1,11 @@
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.core.exceptions import ValidationError
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
 from .models import Invitation
+from .security import axes_client_ip, axes_username
+from .validators import RobustPasswordValidator
 
 
 @override_settings(ACCOUNT_CENTER_COOKIE_SECURE=False, SECURE_SSL_REDIRECT=False)
@@ -32,6 +35,20 @@ class InvitationTests(TestCase):
         self.assertEqual(response.status_code, 400)
         invite.refresh_from_db()
         self.assertIsNone(invite.used_at)
+
+    @override_settings(ACCOUNT_CENTER_TRUSTED_PROXY_IPS=["127.0.0.1"])
+    def test_axes_uses_only_proxy_owned_real_ip_header(self):
+        factory = RequestFactory()
+        trusted = factory.post("/login/", HTTP_X_REAL_IP="203.0.113.7", REMOTE_ADDR="127.0.0.1")
+        untrusted = factory.post("/login/", HTTP_X_REAL_IP="203.0.113.8", REMOTE_ADDR="198.51.100.9")
+        self.assertEqual(axes_client_ip(trusted), "203.0.113.7")
+        self.assertEqual(axes_client_ip(untrusted), "198.51.100.9")
+
+    def test_axes_normalizes_username_and_rejects_repetitive_passwords(self):
+        request = RequestFactory().post("/login/", {"username": " GAGE@TG11.ORG "})
+        self.assertEqual(axes_username(request), "gage@tg11.org")
+        with self.assertRaises(ValidationError):
+            RobustPasswordValidator().validate("aaaaaaaaaaaa", self.admin)
 
     def test_invite_registration_creates_account_and_consumes_invite(self):
         invite, raw = Invitation.issue(self.admin, "new@example.com")

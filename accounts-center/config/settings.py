@@ -47,6 +47,7 @@ TEMPLATES = [{
 }]
 
 DATABASE_PATH = Path(os.environ.get("ACCOUNT_CENTER_DB_PATH", str(DATA_DIR / "accounts.sqlite3")))
+DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": DATABASE_PATH, "OPTIONS": {"timeout": 20, "transaction_mode": "IMMEDIATE"}}}
 AUTH_USER_MODEL = "accounts.Account"
 AUTHENTICATION_BACKENDS = [
@@ -57,13 +58,14 @@ AXES_FAILURE_LIMIT = 5
 AXES_COOLOFF_TIME = 1
 AXES_RESET_ON_SUCCESS = True
 AXES_LOCKOUT_PARAMETERS = ["ip_address", "username"]
-AXES_IPWARE_PROXY_COUNT = 1
-AXES_IPWARE_META_PRECEDENCE_ORDER = ("HTTP_X_FORWARDED_FOR", "REMOTE_ADDR")
+AXES_CLIENT_IP_CALLABLE = "accounts.security.axes_client_ip"
+AXES_USERNAME_CALLABLE = "accounts.security.axes_username"
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 12}},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+    {"NAME": "accounts.validators.RobustPasswordValidator"},
 ]
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
@@ -80,15 +82,20 @@ SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = os.environ.get("ACCOUNT_CENTER_COOKIE_SECURE", "true").lower() == "true"
 SESSION_COOKIE_NAME = "__Host-raa_accounts_session" if SESSION_COOKIE_SECURE else "raa_accounts_session"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+CSRF_COOKIE_NAME = "__Host-raa_accounts_csrf" if SESSION_COOKIE_SECURE else "raa_accounts_csrf"
 SECURE_SSL_REDIRECT = os.environ.get("ACCOUNT_CENTER_SSL_REDIRECT", "true").lower() == "true"
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_HSTS_SECONDS = int(os.environ.get("ACCOUNT_CENTER_HSTS_SECONDS", "300"))
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = os.environ.get("ACCOUNT_CENTER_HSTS_PRELOAD", "false").lower() == "true"
-SECURE_REDIRECT_EXEMPT = [r"^healthz$"]
+SECURE_REDIRECT_EXEMPT = [r"^healthz/?$"]
 CSRF_TRUSTED_ORIGINS = [origin.strip().rstrip("/") for origin in os.environ.get("ACCOUNT_CENTER_CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()]
 ACCOUNT_ADMIN_EMAIL = os.environ.get("ACCOUNT_ADMIN_EMAIL", "").strip().lower()
 if not ACCOUNT_ADMIN_EMAIL and not DEBUG:
     raise RuntimeError("ACCOUNT_ADMIN_EMAIL must be set in production")
 ACCOUNT_CENTER_PUBLIC_URL = os.environ.get("ACCOUNT_CENTER_PUBLIC_URL", "").strip().rstrip("/")
 INVITE_TTL_HOURS = max(1, min(168, int(os.environ.get("ACCOUNT_INVITE_TTL_HOURS", "72"))))
+ACCOUNT_CENTER_ENV = os.environ.get("ACCOUNT_CENTER_ENV", "development").strip().lower()
+ACCOUNT_CENTER_TRUSTED_PROXY_IPS = [value.strip() for value in os.environ.get("ACCOUNT_CENTER_TRUSTED_PROXY_IPS", "127.0.0.1").split(",") if value.strip()]
+if ACCOUNT_CENTER_ENV == "production" and (DEBUG or not SESSION_COOKIE_SECURE):
+    raise RuntimeError("production accounts center requires DEBUG=false and secure cookies")
