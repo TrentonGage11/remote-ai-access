@@ -11248,19 +11248,31 @@ app.post("/api/files/bundles/restore", async (req, res) => {
     if (selected.size > 0) await createManualSnapshot("pre-bundle-restore");
     const restored = [];
     const skipped = [];
-    for (const item of bundle.files) {
-      const rel = normalizeSandboxRelativePath(item.path);
-      if (!selected.has(rel)) continue;
-      const { absolute } = resolveSandboxPath(rel);
-      await assertNoSymlinkAncestors(absolute);
-      const existing = await fsp.lstat(absolute).catch(() => null);
-      if (existing?.isSymbolicLink()) throw new Error(`restore target is a symbolic link: ${rel}`);
-      const exists = Boolean(existing);
-      if (exists && conflict === "skip") { skipped.push(rel); continue; }
-      if (exists && conflict === "fail") throw new Error(`restore conflict at ${rel}`);
-      await fsp.mkdir(path.dirname(absolute), { recursive: true });
-      await fsp.writeFile(absolute, Buffer.from(item.content, "base64"));
-      restored.push(rel);
+    const originals = new Map();
+    try {
+      for (const item of bundle.files) {
+        const rel = normalizeSandboxRelativePath(item.path);
+        if (!selected.has(rel)) continue;
+        const { absolute } = resolveSandboxPath(rel);
+        await assertNoSymlinkAncestors(absolute);
+        const existing = await fsp.lstat(absolute).catch(() => null);
+        if (existing?.isSymbolicLink()) throw new Error(`restore target is a symbolic link: ${rel}`);
+        const exists = Boolean(existing);
+        if (exists && !existing.isFile()) throw new Error(`restore target is not a regular file: ${rel}`);
+        if (exists && conflict === "skip") { skipped.push(rel); continue; }
+        if (exists && conflict === "fail") throw new Error(`restore conflict at ${rel}`);
+        if (exists) originals.set(rel, await fsp.readFile(absolute));
+        await fsp.mkdir(path.dirname(absolute), { recursive: true });
+        await fsp.writeFile(absolute, Buffer.from(item.content, "base64"));
+        restored.push(rel);
+      }
+    } catch (error) {
+      for (const rel of restored) {
+        const { absolute } = resolveSandboxPath(rel);
+        if (originals.has(rel)) await fsp.writeFile(absolute, originals.get(rel)).catch(() => {});
+        else await fsp.rm(absolute, { force: true }).catch(() => {});
+      }
+      throw error;
     }
     if (restored.length > 0) await commitSandboxSnapshot(`restore workspace bundle (${restored.length} file(s))`, restored);
     const metadata = bundle.metadata && typeof bundle.metadata === "object" ? bundle.metadata : {};
@@ -11272,7 +11284,8 @@ app.post("/api/files/bundles/restore", async (req, res) => {
         await fsp.writeFile(bundlePath, Buffer.from(metadata.gitBundle.content, "base64"));
         const verified = await runGit(["bundle", "verify", bundlePath], true);
         if (verified.code) throw new Error("Git history bundle failed verification");
-        const fetched = await runGit(["fetch", bundlePath, "refs/heads/*:refs/remotes/bundle/*"], true);
+        const importNamespace = `refs/raa-import/${randomBytes(8).toString("hex")}/heads/*`;
+        const fetched = await runGit(["-c", "transfer.fsckObjects=true", "fetch", "--no-tags", bundlePath, `refs/heads/*:${importNamespace}`], true);
         if (fetched.code) throw new Error(String(fetched.stderr || "Git history import failed"));
         metadataRestored.gitHistory = true;
       } finally {
