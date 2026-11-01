@@ -1043,6 +1043,25 @@ function workspaceCodeAllowedForRequest(req, workspaceCode) {
   return Boolean(identity && oidcWorkspaceOwners.get(identity)?.has(code));
 }
 
+function requestOwnerSub(req) {
+  if (req?.oidcAuthenticated && req.oidcSubject) return String(req.oidcSubject).trim().toLowerCase();
+  if (req?.basicAuthAuthenticated) return `basic:${String(authUser || "admin").trim().toLowerCase()}`;
+  return "";
+}
+
+function resourceOwnerAllowed(req, resource) {
+  if (!oidcWorkspaceOwnershipEnabled || req?.basicAuthAuthenticated) return true;
+  const ownerSub = String(resource?.ownerSub || "").trim().toLowerCase();
+  return Boolean(ownerSub && req?.oidcAuthenticated && ownerSub === String(req.oidcSubject || "").trim().toLowerCase());
+}
+
+function ownerCanRunWorkspace(ownerSub, workspaceCode) {
+  if (!oidcWorkspaceOwnershipEnabled) return true;
+  const identity = String(ownerSub || "").trim().toLowerCase();
+  if (!identity) return true;
+  return Boolean(identity && oidcWorkspaceOwners.get(identity)?.has(normalizeWorkspaceCode(workspaceCode)));
+}
+
 function getUploadBypassCode(req) {
   const headerCode = normalizeUploadBypassCode(req.headers["x-upload-bypass-code"] || "");
   return headerCode;
@@ -2012,6 +2031,7 @@ async function appendAuditLog(req, operation, details = {}) {
     operation,
     traceId: resolveRequestTraceId(req) || createTraceId(),
     workspaceCode: workspace.code,
+    ownerSub: requestOwnerSub(req),
     ip: req.ip,
     userAgent: String(req.headers["user-agent"] || "").slice(0, 240),
     details: sanitizeAuditPayload(details)
@@ -2606,8 +2626,9 @@ function enqueueChatJob(req) {
 
 function publicAgentRecipeSchedule(schedule) {
   const lastJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
+  const { ownerSub: _ownerSub, ...publicSchedule } = schedule;
   return {
-    ...schedule,
+    ...publicSchedule,
     timer: undefined,
     lastJobStatus: lastJob?.status || schedule.lastJobStatus || null
   };
@@ -2692,7 +2713,7 @@ function globPathMatches(patternValue, pathValue) {
 }
 
 async function pollGitRecipeTriggers() {
-  const schedules = [...agentRecipeScheduleStore.values()].filter((schedule) => schedule.enabled && schedule.gitChange?.enabled);
+  const schedules = [...agentRecipeScheduleStore.values()].filter((schedule) => schedule.enabled && schedule.gitChange?.enabled && ownerCanRunWorkspace(schedule.ownerSub, schedule.workspaceCode));
   for (const schedule of schedules) {
     try {
       const snapshot = await workspaceGitFingerprint(schedule.workspaceCode);
@@ -2828,7 +2849,7 @@ function armAgentRecipeSchedule(schedule) {
 
 async function runScheduledAgentRecipe(scheduleId, options = {}) {
   const schedule = agentRecipeScheduleStore.get(scheduleId);
-  if (!schedule?.enabled) return;
+  if (!schedule?.enabled || !ownerCanRunWorkspace(schedule.ownerSub, schedule.workspaceCode)) return;
   const previousJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
   if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) {
     schedule.lastJobStatus = "overlap-skipped";
@@ -2895,7 +2916,7 @@ async function loadAgentRecipeSchedules() {
     const parsed = JSON.parse(raw);
     for (const item of Array.isArray(parsed?.schedules) ? parsed.schedules : []) {
       if (!item?.id || !item?.workspaceCode || !item?.prompt) continue;
-      const schedule = { ...item, gitChange: normalizeGitChangeTrigger(item.gitChange), gitTriggerInFlight: false, timer: null };
+      const schedule = { ...item, ownerSub: String(item.ownerSub || "").trim().toLowerCase(), gitChange: normalizeGitChangeTrigger(item.gitChange), gitTriggerInFlight: false, timer: null };
       if (schedule.gitChange?.enabled) {
         schedule.nextRunAt = null;
       } else if (schedule.enabled && (!schedule.nextRunAt || Date.parse(schedule.nextRunAt) <= Date.now())) {
@@ -7251,6 +7272,9 @@ function requireOwnedSubagent(req, id) {
   if (job.parentId !== subagentParentId(req) || job.workspaceCode !== getWorkspaceContext().code) {
     throw Object.assign(new Error("subagent belongs to a different parent or workspace"), { status: 403 });
   }
+  if (!resourceOwnerAllowed(req, job)) {
+    throw Object.assign(new Error("subagent belongs to a different account"), { status: 403 });
+  }
   return job;
 }
 
@@ -7347,7 +7371,7 @@ async function spawnResearchSubagent(req, args) {
     && Boolean(configuredAutoApproveCode)
     && matchesUnlockCode(requestedAutoApproveCode, configuredAutoApproveCode);
   const job = {
-    id, parentId, idempotencyKey, task, role, provider, model, workspaceCode, allowedTools, allowedPaths,
+    id, parentId, idempotencyKey, task, role, provider, model, workspaceCode, ownerSub: requestOwnerSub(req), allowedTools, allowedPaths,
     status: role === "coding" && !autoApproved ? "awaiting_approval" : "queued", createdAt: new Date().toISOString(), startedAt: null, completedAt: null,
     approvedAt: autoApproved ? new Date().toISOString() : null, autoApproved, tdd, events: [], result: null, error: null, acceptance: { artifacts: {}, context: {}, updatedAt: null }, abortController, timeout: null,
     limits, apiKeyFingerprint: createHash("sha256").update(providedKey).digest("hex"), workspaceContext: getWorkspaceContext(), workspaceContextStore, codeMapContext
@@ -9844,6 +9868,7 @@ app.get("/api/chat/recipe-schedules", async (req, res) => {
   const workspaceCode = getWorkspaceContext().code;
   const schedules = [...agentRecipeScheduleStore.values()]
     .filter((schedule) => schedule.workspaceCode === workspaceCode)
+    .filter((schedule) => resourceOwnerAllowed(req, schedule))
     .sort((left, right) => Number(new Date(left.nextRunAt || 0)) - Number(new Date(right.nextRunAt || 0)))
     .map(publicAgentRecipeSchedule);
   return res.json({ ok: true, schedules });
@@ -9861,6 +9886,7 @@ app.post("/api/chat/recipe-schedules", async (req, res) => {
     const schedule = {
       id,
       workspaceCode: getWorkspaceContext().code,
+      ownerSub: requestOwnerSub(req),
       name,
       prompt,
       provider: providerModel.provider,
@@ -9891,6 +9917,7 @@ app.patch("/api/chat/recipe-schedules/:scheduleId", async (req, res) => {
   const schedule = agentRecipeScheduleStore.get(String(req.params.scheduleId || ""));
   if (!schedule) return res.status(404).json({ error: "schedule not found" });
   if (schedule.workspaceCode !== getWorkspaceContext().code) return res.status(403).json({ error: "schedule belongs to a different workspace" });
+  if (!resourceOwnerAllowed(req, schedule)) return res.status(403).json({ error: "schedule belongs to a different account" });
   if (Object.prototype.hasOwnProperty.call(req.body || {}, "enabled")) schedule.enabled = req.body.enabled === true;
   if (req.body?.gitChange !== undefined) {
     schedule.gitChange = normalizeGitChangeTrigger(req.body.gitChange);
@@ -9909,6 +9936,7 @@ app.delete("/api/chat/recipe-schedules/:scheduleId", async (req, res) => {
   const schedule = agentRecipeScheduleStore.get(String(req.params.scheduleId || ""));
   if (!schedule) return res.status(404).json({ error: "schedule not found" });
   if (schedule.workspaceCode !== getWorkspaceContext().code) return res.status(403).json({ error: "schedule belongs to a different workspace" });
+  if (!resourceOwnerAllowed(req, schedule)) return res.status(403).json({ error: "schedule belongs to a different account" });
   if (schedule.timer) clearTimeout(schedule.timer);
   agentRecipeScheduleStore.delete(schedule.id);
   await saveAgentRecipeSchedules();
@@ -9916,11 +9944,18 @@ app.delete("/api/chat/recipe-schedules/:scheduleId", async (req, res) => {
   return res.json({ ok: true });
 });
 
+app.use("/api/chat/jobs/:jobId", (req, res, next) => {
+  const job = chatJobStore.get(String(req.params.jobId || "").trim());
+  if (job && !resourceOwnerAllowed(req, job)) return res.status(403).json({ error: "chat job belongs to a different account" });
+  return next();
+});
+
 app.get("/api/chat/jobs", async (req, res) => {
   pruneChatJobs();
   const workspaceCode = getWorkspaceContext().code;
   const jobs = [...chatJobStore.values()]
     .filter((job) => job.workspaceCode === workspaceCode)
+    .filter((job) => resourceOwnerAllowed(req, job))
     .sort((left, right) => Number(new Date(right.createdAt)) - Number(new Date(left.createdAt)))
     .slice(0, 100)
     .map(getChatJobResponse);
@@ -9942,7 +9977,7 @@ app.get("/api/activity", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
     const audit = await readAuditEntries({ limit: 1000 });
-    const chatJobs = [...chatJobStore.values()].filter((job) => job.workspaceCode === workspaceCode);
+    const chatJobs = [...chatJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
     const subagentJobs = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode);
     const events = buildWorkspaceActivityTimeline({
       auditEntries: audit.entries,
@@ -9966,6 +10001,12 @@ app.get("/api/activity", async (req, res) => {
   }
 });
 
+app.use("/api/chat/subagents/:subagentId", (req, res, next) => {
+  const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
+  if (job && !resourceOwnerAllowed(req, job)) return res.status(403).json({ error: "subagent belongs to a different account" });
+  return next();
+});
+
 app.get("/api/chat/subagents", async (req, res) => {
   const workspaceCode = getWorkspaceContext().code;
   const requestedStatus = String(req.query?.status || "").trim().toLowerCase();
@@ -9976,6 +10017,7 @@ app.get("/api/chat/subagents", async (req, res) => {
   }
   const jobs = [...subagentJobStore.values()]
     .filter((job) => job.workspaceCode === workspaceCode)
+    .filter((job) => resourceOwnerAllowed(req, job))
     .filter((job) => !requestedStatus || job.status === requestedStatus)
     .filter((job) => !requestedParentId || job.parentId === requestedParentId)
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
@@ -9995,6 +10037,9 @@ app.delete("/api/chat/subagents/:subagentId", async (req, res) => {
   if (!job) return res.status(404).json({ error: "subagent not found" });
   if (job.workspaceCode !== getWorkspaceContext().code) {
     return res.status(403).json({ error: "subagent belongs to a different workspace" });
+  }
+  if (!resourceOwnerAllowed(req, job)) {
+    return res.status(403).json({ error: "subagent belongs to a different account" });
   }
   if (!["awaiting_approval", "queued", "running"].includes(job.status)) {
     return res.status(409).json({ error: "only active subagents can be cancelled", job: publicSubagentJob(job) });
@@ -11137,6 +11182,7 @@ app.get("/api/files/shares", async (req, res) => {
     const workspaceCode = getWorkspaceContext().code;
     const activeShares = db.shares
       .filter((share) => share.workspaceCode === workspaceCode && !share.revokedAt)
+      .filter((share) => resourceOwnerAllowed(req, share))
       .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
     const publicBaseUrl = getPublicBaseUrl(req);
     const shares = await Promise.all(activeShares.map((share) => publicFileShareRecordWithUrls(share, publicBaseUrl)));
@@ -11174,6 +11220,7 @@ app.post("/api/files/shares", async (req, res) => {
       ...await encryptFileShareToken(token),
       ...await encryptFileSharePassword(password),
       workspaceCode: getWorkspaceContext().code,
+      ownerSub: requestOwnerSub(req),
       relativePath: rel,
       fileName: path.basename(rel || absolute),
       size: stat.size,
@@ -11222,7 +11269,7 @@ app.post("/api/files/shares", async (req, res) => {
 app.delete("/api/files/shares/:id", async (req, res) => {
   try {
     const db = await readFileShareDb();
-    const share = db.shares.find((item) => item.id === req.params.id && item.workspaceCode === getWorkspaceContext().code && !item.revokedAt);
+    const share = db.shares.find((item) => item.id === req.params.id && item.workspaceCode === getWorkspaceContext().code && !item.revokedAt && resourceOwnerAllowed(req, item));
     if (!share) return res.status(404).json({ error: "File share not found" });
     share.revokedAt = new Date().toISOString();
     await writeFileShareDb(db);
@@ -11237,7 +11284,7 @@ app.delete("/api/files/shares/:id", async (req, res) => {
 app.patch("/api/files/shares/:id/expiration", async (req, res) => {
   try {
     const db = await readFileShareDb();
-    const share = db.shares.find((item) => item.id === req.params.id && item.workspaceCode === getWorkspaceContext().code && !item.revokedAt);
+    const share = db.shares.find((item) => item.id === req.params.id && item.workspaceCode === getWorkspaceContext().code && !item.revokedAt && resourceOwnerAllowed(req, item));
     if (!share) return res.status(404).json({ error: "File share not found" });
     const previousExpiresAt = share.expiresAt;
     share.expiresAt = extendShareExpiration(share.expiresAt, req.body?.extendByHours ?? 168);
@@ -11745,6 +11792,7 @@ app.post("/api/files/bundles/restore", async (req, res) => {
           ...normalized,
           id,
           workspaceCode: getWorkspaceContext().code,
+          ownerSub: requestOwnerSub(req),
           name: `${String(source.name || "Imported recipe").trim().slice(0, 70)} (imported)`,
           enabled: false,
           nextRunAt: null,
