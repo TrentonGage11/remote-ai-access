@@ -1044,6 +1044,8 @@ function workspaceCodeAllowedForRequest(req, workspaceCode) {
 }
 
 function requestOwnerSub(req) {
+  if (req?.ownerSub) return String(req.ownerSub).trim().toLowerCase();
+  if (req?.internalOwnerSub) return String(req.internalOwnerSub).trim().toLowerCase();
   if (req?.oidcAuthenticated && req.oidcSubject) return String(req.oidcSubject).trim().toLowerCase();
   if (req?.basicAuthAuthenticated) return `basic:${String(authUser || "admin").trim().toLowerCase()}`;
   return "";
@@ -1058,7 +1060,8 @@ function resourceOwnerAllowed(req, resource) {
 function ownerCanRunWorkspace(ownerSub, workspaceCode) {
   if (!oidcWorkspaceOwnershipEnabled) return true;
   const identity = String(ownerSub || "").trim().toLowerCase();
-  if (!identity) return true;
+  if (!identity) return false;
+  if (identity.startsWith("basic:")) return true;
   return Boolean(identity && oidcWorkspaceOwners.get(identity)?.has(normalizeWorkspaceCode(workspaceCode)));
 }
 
@@ -2274,6 +2277,7 @@ function scheduleChatJobStateSave() {
 
 function createChatJobExecution(job, requestBody, request = {}) {
   const context = workspaceContextForCode(job.workspaceCode);
+  context.ownerSub = job.ownerSub || "";
   const abortController = new AbortController();
   const security = getEffectiveSecuritySettingsSync();
   const providedApiKey = String(request.headers?.[security.apiKeyHeaderName] || "").trim();
@@ -2286,6 +2290,7 @@ function createChatJobExecution(job, requestBody, request = {}) {
     },
     ip: request.ip || "queue-recovery",
     workspace: { code: job.workspaceCode },
+    ownerSub: job.ownerSub || "",
     traceId: job.traceId,
     chatJobId: job.id,
     abortSignal: abortController.signal,
@@ -2335,6 +2340,7 @@ function createChatJob(req, provider, agentMode) {
     autoCheckpoint: Boolean(req?.body?.autoCheckpoint) && Boolean(agentMode),
     checkpoint: null,
     workspaceCode: workspace.code,
+    ownerSub: requestOwnerSub(req),
     createdAt,
     updatedAt: createdAt,
     cancelRequested: false,
@@ -2825,7 +2831,7 @@ async function finishScheduledAgentRecipeJob(job) {
     }
   }
   await saveAgentRecipeSchedules();
-  const syntheticReq = { ip: "scheduler", headers: { "user-agent": "agent-recipe-scheduler" }, traceId: job.traceId };
+  const syntheticReq = { ip: "scheduler", headers: { "user-agent": "agent-recipe-scheduler" }, traceId: job.traceId, ownerSub: schedule.ownerSub || "" };
   const level = job.status === "completed" ? "success" : job.status === "cancelled" ? "warning" : "error";
   await createNotification(syntheticReq, `Scheduled recipe ${schedule.name} ${job.status}.`, level);
 }
@@ -2849,12 +2855,20 @@ function armAgentRecipeSchedule(schedule) {
 
 async function runScheduledAgentRecipe(scheduleId, options = {}) {
   const schedule = agentRecipeScheduleStore.get(scheduleId);
-  if (!schedule?.enabled || !ownerCanRunWorkspace(schedule.ownerSub, schedule.workspaceCode)) return;
+  if (!schedule?.enabled) return;
+  if (!ownerCanRunWorkspace(schedule.ownerSub, schedule.workspaceCode)) {
+    schedule.enabled = false;
+    schedule.nextRunAt = null;
+    schedule.lastJobStatus = "owner-revoked";
+    await saveAgentRecipeSchedules();
+    return;
+  }
   const previousJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
   if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) {
     schedule.lastJobStatus = "overlap-skipped";
   } else {
     const context = workspaceContextForCode(schedule.workspaceCode);
+    context.ownerSub = schedule.ownerSub || "";
     await workspaceContextStore.run(context, async () => {
       let gitStartFingerprint = "";
       let gitStartHead = "";
@@ -2877,7 +2891,8 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
         },
         headers: { "user-agent": "agent-recipe-scheduler" },
         ip: "scheduler",
-        workspace: { code: schedule.workspaceCode }
+        workspace: { code: schedule.workspaceCode },
+        ownerSub: schedule.ownerSub || ""
       };
       const job = enqueueChatJob(syntheticReq);
       job.scheduleId = schedule.id;
@@ -5735,7 +5750,7 @@ async function callInternalApiFromAgent(args = {}) {
     if (args.headers && typeof args.headers === "object") {
       for (const [key, value] of Object.entries(args.headers)) {
         const lowerKey = String(key).toLowerCase();
-        if (["origin", "x-raa-internal-token", "x-workspace-code", "authorization"].includes(lowerKey)) continue;
+        if (["origin", "x-raa-internal-token", "x-raa-owner", "x-workspace-code", "authorization"].includes(lowerKey)) continue;
         headers[String(key)] = String(value);
       }
     }
@@ -5745,6 +5760,7 @@ async function callInternalApiFromAgent(args = {}) {
       for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-workspace-code") delete headers[key];
       headers["x-workspace-code"] = workspaceCode;
       headers["x-raa-internal-token"] = internalApiToken;
+      headers["x-raa-owner"] = requestOwnerSub(getWorkspaceContext()) || "";
       headers.Origin = new URL(appBaseUrl).origin;
     }
 
@@ -7187,12 +7203,14 @@ function startSubagentJob(job) {
       },
       headers: {},
       ip: "internal-subagent",
+      ownerSub: job.ownerSub || "",
       traceId: job.id,
       chatJobId: job.parentId || "",
       abortSignal: job.abortController.signal,
       internalAgentAuthorization: {
         apiKeyFingerprint: job.apiKeyFingerprint,
         workspaceCode: job.workspaceCode,
+        ownerSub: job.ownerSub || "",
         toolProfile: profile,
         allowedTools: job.allowedTools,
         allowedPaths: job.allowedPaths,
@@ -8939,6 +8957,7 @@ app.use("/api", (req, _res, next) => {
   const provided = String(req.headers["x-raa-internal-token"] || "");
   if (provided && provided === internalApiToken) {
     req.internalWorkspaceCode = normalizeWorkspaceCode(req.headers["x-workspace-code"]);
+    req.internalOwnerSub = String(req.headers["x-raa-owner"] || "").trim().toLowerCase();
   }
   next();
 });
@@ -9977,8 +9996,9 @@ app.get("/api/activity", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
     const audit = await readAuditEntries({ limit: 1000 });
+    audit.entries = audit.entries.filter((entry) => resourceOwnerAllowed(req, { ownerSub: entry.ownerSub }));
     const chatJobs = [...chatJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
-    const subagentJobs = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode);
+    const subagentJobs = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
     const events = buildWorkspaceActivityTimeline({
       auditEntries: audit.entries,
       chatJobs,
@@ -11465,6 +11485,7 @@ app.get("/api/files/audit", async (req, res) => {
     const pageSize = Math.max(limit * 4, 400);
     const batch = await readAuditEntries({ limit: pageSize, before, returnMeta: true });
     const filtered = batch.entries
+      .filter((entry) => resourceOwnerAllowed(req, { ownerSub: entry.ownerSub }))
       .filter((entry) => {
         if (operationFilter && String(entry?.operation || "").toLowerCase() !== operationFilter) {
           return false;
@@ -11666,9 +11687,9 @@ app.post("/api/files/bundles/export", async (req, res) => {
     const includeMetadata = Boolean(req.body?.includeMetadata || includeGitHistory);
     const metadata = includeMetadata ? {
       snapshots: await listGitSnapshots(100),
-      audit: await readAuditEntries(200),
+      audit: (await readAuditEntries(200)).filter((entry) => resourceOwnerAllowed(req, { ownerSub: entry.ownerSub })),
       recipes: [...agentRecipeScheduleStore.values()]
-        .filter((schedule) => schedule.workspaceCode === getWorkspaceContext().code)
+        .filter((schedule) => schedule.workspaceCode === getWorkspaceContext().code && resourceOwnerAllowed(req, schedule))
         .map(({ timer, ...schedule }) => schedule),
       gitBundle: includeGitHistory ? await exportWorkspaceGitBundle() : null
     } : null;
@@ -12004,6 +12025,9 @@ app.get("/api/tests/profiles", (_req, res) => {
 app.post("/api/tests/run", async (req, res) => {
   try {
     const requestedCwd = String(req.body?.cwd || "project").trim().toLowerCase();
+    if (!["project", "workspace", "sandbox"].includes(requestedCwd)) {
+      return res.status(400).json({ error: "cwd must be project, workspace, or sandbox" });
+    }
     if (oidcWorkspaceOwnershipEnabled && requestedCwd === "project" && !req.basicAuthAuthenticated) {
       return res.status(403).json({ error: "project test runs require the admin browser session; use cwd=workspace for an owned workspace" });
     }
