@@ -22,7 +22,7 @@ function addSymbol(symbols, kind, name, line, exported = false) {
   symbols.push({ kind, name: clean.slice(0, 200), line, exported: Boolean(exported) });
 }
 
-function maskCommentsAndStrings(source) {
+function maskCommentsAndStrings(source, extension = "") {
   const text = String(source || "");
   const out = text.split("");
   let quote = "";
@@ -37,6 +37,7 @@ function maskCommentsAndStrings(source) {
       continue;
     }
     if (quote) {
+      if ((ch === "\n" || ch === "\r") && quote !== "`") { quote = ""; escaped = false; continue; }
       if (ch === "\\" && !escaped) { out[i] = " "; escaped = true; continue; }
       if (ch === quote && !escaped) { out[i] = " "; quote = ""; }
       else if (ch !== "\n" && ch !== "\r") out[i] = " ";
@@ -44,7 +45,7 @@ function maskCommentsAndStrings(source) {
       continue;
     }
     if (ch === "/" && next === "*") { out[i] = " "; out[i + 1] = " "; i += 1; blockComment = true; continue; }
-    if ((ch === "/" && next === "/") || (ch === "#" && (i === 0 || /\s/.test(text[i - 1])))) {
+    if ((ch === "/" && next === "/") || (ch === "#" && [".py", ".rb", ".php"].includes(extension) && (i === 0 || /\s/.test(text[i - 1])))) {
       while (i < text.length && text[i] !== "\n" && text[i] !== "\r") { out[i] = " "; i += 1; }
       i -= 1;
       continue;
@@ -67,7 +68,7 @@ function parseSource(source, extension) {
   const dependencies = [];
   let parser = "bounded-regex";
   const rawSource = String(source || "");
-  const lines = maskCommentsAndStrings(rawSource).split(/\r?\n/);
+  const lines = maskCommentsAndStrings(rawSource, extension).split(/\r?\n/);
   const importSource = stripComments(rawSource);
   const addMatches = (regex, kind, exported = false) => {
     lines.forEach((line, index) => {
@@ -97,10 +98,10 @@ function parseSource(source, extension) {
       const item = { source: sourceName, line };
       imports.push(item); dependencies.push(sourceName);
     };
-    for (const match of importSource.matchAll(/\bimport\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;\n]*?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
     for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
     for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
-    for (const match of importSource.matchAll(/\bexport\s+(?:\*\s+(?:as\s+\w+\s+)?|\{[\s\S]*?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:\*\s+(?:as\s+\w+\s+)?|\{[^;\n]*?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");

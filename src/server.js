@@ -2545,6 +2545,13 @@ function startQueuedChatJob(job) {
         job.execution = null;
       }
       if (job.status !== "needs_input") await finishScheduledAgentRecipeJob(job);
+      if (job.status === "needs_input" && job.scheduleId) {
+        const waitingSchedule = agentRecipeScheduleStore.get(job.scheduleId);
+        if (waitingSchedule?.gitTriggerInFlight) {
+          waitingSchedule.gitTriggerInFlight = false;
+          await saveAgentRecipeSchedules();
+        }
+      }
       if (job.status !== "needs_input") dispatchChatJobs();
     }
   });
