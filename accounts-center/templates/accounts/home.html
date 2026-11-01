@@ -1,0 +1,3 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Remote AI Access account</title>
+<h1>Remote AI Access</h1><p>Signed in as {{ request.user.email|escape }}</p>
+<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Sign out</button></form>

@@ -1,16 +1,23 @@
 import hashlib
 
 from django.contrib.auth import login
+from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.db.utils import IntegrityError, OperationalError
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import render, redirect
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 
 from .models import Account, Invitation
+
+
+class EmailAuthenticationForm(AuthenticationForm):
+    def clean_username(self):
+        return str(self.cleaned_data.get("username") or "").strip().lower()
 
 
 def healthz(_request):
@@ -35,15 +42,18 @@ def register_from_invite(request, token):
             raise ValidationError("email is too long")
         if password != confirmation:
             raise ValidationError("Passwords must match.")
-        validate_password(password)
+        validate_password(password, Account(email=email))
     except ValidationError as exc:
         return HttpResponseBadRequest(" ".join(exc.messages))
-    with transaction.atomic():
-        if not invite.consume(token):
-            return HttpResponseBadRequest("This invitation is invalid or expired.")
-        if Account.objects.filter(email__iexact=email).exists():
-            return HttpResponseBadRequest("This invitation is invalid or expired.")
-        account = Account.objects.create_user(email=email, password=password)
+    if Account.objects.filter(email__iexact=email).exists():
+        return HttpResponseBadRequest("This invitation is invalid or expired.")
+    try:
+        with transaction.atomic():
+            if not invite.consume(token):
+                return HttpResponseBadRequest("This invitation is invalid or expired.")
+            account = Account.objects.create_user(email=email, password=password)
+    except (IntegrityError, OperationalError):
+        return HttpResponse("Account creation is temporarily busy; please retry.", status=503, content_type="text/plain")
     login(request, account, backend="django.contrib.auth.backends.ModelBackend")
     return redirect("/")
 
@@ -51,4 +61,4 @@ def register_from_invite(request, token):
 def home(request):
     if not request.user.is_authenticated:
         return redirect("login")
-    return HttpResponse(f"Signed in as {request.user.email}")
+    return render(request, "accounts/home.html")
