@@ -1022,11 +1022,20 @@ function resolveRequestedWorkspaceCode(req) {
   const cookieCode = normalizeWorkspaceCode(cookies[workspaceCookieName]);
   const resolved = headerCode || cookieCode || defaultWorkspaceCode;
 
-  if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(resolved)) {
+  if (!workspaceCodeAllowedForRequest(req, resolved)) {
     return null;
   }
 
   return resolved;
+}
+
+function workspaceCodeAllowedForRequest(req, workspaceCode) {
+  const code = normalizeWorkspaceCode(workspaceCode);
+  if (!code) return false;
+  if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(code)) return false;
+  if (!oidcWorkspaceOwnershipEnabled || !req?.oidcSubject) return true;
+  const identities = [req.oidcSubject, req.oidcEmail].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
+  return identities.some((identity) => oidcWorkspaceOwners.get(identity)?.has(code));
 }
 
 function getUploadBypassCode(req) {
@@ -8554,6 +8563,16 @@ const oidcClientSecret = String(process.env.TG11_OIDC_CLIENT_SECRET || "");
 const oidcRedirectUri = String(process.env.TG11_OIDC_REDIRECT_URI || `${configuredAppBaseUrl || "http://127.0.0.1:8787"}/auth/tg11/callback`).trim();
 const oidcSessionSecret = String(process.env.TG11_OIDC_SESSION_SECRET || "");
 const oidcSessionTtlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60 * 1000, Number(process.env.TG11_OIDC_SESSION_TTL_MS || 12 * 60 * 60 * 1000)));
+const oidcWorkspaceOwnershipEnabled = String(process.env.TG11_OIDC_WORKSPACE_OWNERSHIP || "false").trim().toLowerCase() === "true";
+let oidcWorkspaceOwners = new Map();
+try {
+  const rawOwners = JSON.parse(String(process.env.TG11_OIDC_WORKSPACES_JSON || "{}"));
+  if (!rawOwners || typeof rawOwners !== "object" || Array.isArray(rawOwners)) throw new Error("must be an object");
+  oidcWorkspaceOwners = new Map(Object.entries(rawOwners).map(([identity, codes]) => [String(identity).trim().toLowerCase(), new Set((Array.isArray(codes) ? codes : [codes]).map((code) => normalizeWorkspaceCode(code)).filter(Boolean))]));
+} catch (error) {
+  console.error(`Invalid TG11_OIDC_WORKSPACES_JSON: ${error.message}`);
+  process.exit(1);
+}
 const OIDC_STATE_COOKIE = "raa_oidc_state";
 const OIDC_VERIFIER_COOKIE = "raa_oidc_verifier";
 const OIDC_SESSION_COOKIE = "raa_oidc_session";
@@ -8783,6 +8802,7 @@ if (authEnabled || oidcEnabled) {
     if (hasBasicAuthSession(req) || oidc) {
       req.basicAuthAuthenticated = true;
       req.oidcSubject = oidc?.sub || null;
+      req.oidcEmail = oidc?.email || null;
       return next();
     }
     if (!authEnabled) return res.status(401).send("Authentication required. Sign in with TG11 at /auth/tg11/login.");
@@ -8890,7 +8910,7 @@ app.use("/api", (req, res, next) => {
   const pathname = new URL(req.originalUrl || req.url || "/", appBaseUrl).pathname;
   if (!workspaceCode && req.method === "POST" && pathname === "/api/session/workspace") {
     const candidate = normalizeWorkspaceCode(req.body?.accessCode || req.body?.workspaceCode || req.body?.code);
-    if (candidate && allowedWorkspaceCodes.includes(candidate)) workspaceCode = candidate;
+    if (candidate && workspaceCodeAllowedForRequest(req, candidate)) workspaceCode = candidate;
   }
   if (!workspaceCode) {
     return res.status(403).json({ error: "workspace access code is not allowed" });

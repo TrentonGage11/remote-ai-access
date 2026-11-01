@@ -53,6 +53,6 @@ OIDC `sub` is the stable TG11 UUID; email is display metadata only.
 
 The Django account center remains a separate local account service for future
 per-user ownership and administration. Do not treat a workspace code as a
-credential; the current OIDC rollout intentionally accepts active TG11
-accounts, and the next ownership phase must map the OIDC subject to workspace
-records explicitly before this is used as a multi-user SaaS boundary.
+credential. Set `TG11_OIDC_WORKSPACE_OWNERSHIP=true` and map TG11 UUIDs or
+normalized email addresses to workspace codes in `TG11_OIDC_WORKSPACES_JSON`
+before using this as a multi-user SaaS boundary.
