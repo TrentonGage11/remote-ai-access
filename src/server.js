@@ -2731,16 +2731,12 @@ async function finishScheduledAgentRecipeJob(job) {
   if (schedule.gitChange?.enabled) {
     const snapshot = await workspaceGitFingerprint(schedule.workspaceCode).catch(() => null);
     if (snapshot) {
-      const started = String(job.gitStartFingerprint || "");
-      schedule.gitChangeFingerprint = started && started !== snapshot.fingerprint ? started : snapshot.fingerprint;
+      // Baseline at completion so edits produced by the recipe itself do not
+      // create an unbounded self-trigger loop.
+      schedule.gitChangeFingerprint = snapshot.fingerprint;
       schedule.gitHead = snapshot.head;
-      if (started && started !== snapshot.fingerprint) {
-        schedule.gitPendingFingerprint = snapshot.fingerprint;
-        schedule.gitPendingSince = new Date().toISOString();
-      } else {
-        schedule.gitPendingFingerprint = null;
-        schedule.gitPendingSince = null;
-      }
+      schedule.gitPendingFingerprint = null;
+      schedule.gitPendingSince = null;
     }
   }
   await saveAgentRecipeSchedules();

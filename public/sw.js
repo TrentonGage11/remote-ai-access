@@ -1,6 +1,7 @@
 const CACHE = "raa-shell-v4";
 const SHELL = ["/", "/index.html", "/styles.css?v=20261031b", "/app.js?v=20261031h", "/api-auth.js?v=20260822a", "/filelab.js?v=20261031c", "/offline.html", "/manifest.webmanifest", "/icon.svg", "/vendor/katex/katex.min.css"];
 const SHELL_PATHS = new Set(["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"]);
+const SHELL_URLS = new Set(SHELL.map((item) => new URL(item, self.location.origin).href));
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
@@ -8,7 +9,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
     .then(() => caches.open(CACHE))
     .then((cache) => cache.keys().then((requests) => Promise.all(requests
-      .filter((request) => !SHELL_PATHS.has(new URL(request.url).pathname) && !new URL(request.url).pathname.startsWith("/vendor/"))
+      .filter((request) => !SHELL_URLS.has(request.url) && !new URL(request.url).pathname.startsWith("/vendor/"))
       .map((request) => cache.delete(request)))))
     .then(() => self.clients.claim()));
 });
@@ -31,7 +32,8 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/share/") || url.pathname === "/basic-auth") return;
   if (url.pathname.startsWith("/api/")) return;
   event.respondWith(fetch(request).then((response) => {
-    if (response.status === 401 || response.status === 403) return response;
+    if (response.status === 401) return caches.delete(CACHE).then(() => response);
+    if (response.status === 403) return response;
     if (!response.ok) throw new Error(`network ${response.status}`);
     const copy = response.clone();
     caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});

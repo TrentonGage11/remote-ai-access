@@ -39,3 +39,21 @@ test("selectRelevantCodeMapEntries ranks task-matching symbols and paths", () =>
   assert.equal(result.length, 1);
   assert.equal(result[0].path, "src/auth.js");
 });
+
+test("code map preserves multiline JS imports and masks Python docstrings", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-code-map-"));
+  await fsp.writeFile(path.join(root, "main.js"), 'import {\n  thing\n} from "./thing.js";\nexport { thing } from "./thing.js";\n');
+  await fsp.writeFile(path.join(root, "doc.py"), '"""def fake(): pass\nclass Fake: pass\n"""\ndef real():\n    return 1\n');
+  const map = await buildCodeMap(root);
+  const js = map.files.find((item) => item.path === "main.js");
+  const py = map.files.find((item) => item.path === "doc.py");
+  assert.deepEqual(js.imports.map((item) => item.source), ["./thing.js", "./thing.js"]);
+  assert.deepEqual(py.symbols.map((item) => item.name), ["real"]);
+});
+
+test("code map parses Go import blocks without treating the parenthesis as a dependency", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-code-map-"));
+  await fsp.writeFile(path.join(root, "main.go"), 'package main\nimport (\n  "fmt"\n  alias "example.com/pkg"\n)\nfunc main() {}\n');
+  const map = await buildCodeMap(root);
+  assert.deepEqual(map.files[0].imports.map((item) => item.source), ["fmt", "example.com/pkg"]);
+});

@@ -28,9 +28,16 @@ function maskCommentsAndStrings(source, extension = "") {
   let quote = "";
   let escaped = false;
   let blockComment = false;
+  let tripleQuote = "";
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     const next = text[i + 1] || "";
+    if (tripleQuote) {
+      if (text.slice(i, i + 3) === tripleQuote) {
+        out[i] = " "; out[i + 1] = " "; out[i + 2] = " "; i += 2; tripleQuote = "";
+      } else if (ch !== "\n" && ch !== "\r") out[i] = " ";
+      continue;
+    }
     if (blockComment) {
       if (ch === "*" && next === "/") { out[i] = " "; out[i + 1] = " "; i += 1; blockComment = false; }
       else if (ch !== "\n" && ch !== "\r") out[i] = " ";
@@ -45,6 +52,9 @@ function maskCommentsAndStrings(source, extension = "") {
       continue;
     }
     if (ch === "/" && next === "*") { out[i] = " "; out[i + 1] = " "; i += 1; blockComment = true; continue; }
+    if (extension === ".py" && (text.slice(i, i + 3) === "'''" || text.slice(i, i + 3) === '\"\"\"')) {
+      tripleQuote = text.slice(i, i + 3); out[i] = " "; out[i + 1] = " "; out[i + 2] = " "; i += 2; continue;
+    }
     if ((ch === "/" && next === "/") || (ch === "#" && [".py", ".rb", ".php"].includes(extension) && (i === 0 || /\s/.test(text[i - 1])))) {
       while (i < text.length && text[i] !== "\n" && text[i] !== "\r") { out[i] = " "; i += 1; }
       i -= 1;
@@ -98,10 +108,10 @@ function parseSource(source, extension) {
       const item = { source: sourceName, line };
       imports.push(item); dependencies.push(sourceName);
     };
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;\n]*?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
     for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
     for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:\*\s+(?:as\s+\w+\s+)?|\{[^;\n]*?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:\*\s+(?:as\s+\w+\s+)?|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");
@@ -116,11 +126,13 @@ function parseSource(source, extension) {
     addMatches(/\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/g, "function");
     addMatches(/\b(?:class|struct|trait|interface|module)\s+([A-Za-z_]\w*)/g, "class");
     let inGoImports = false;
+    const importLines = importSource.split(/\r?\n/);
     lines.forEach((line, index) => {
       if (/^\s*import\s*\(/.test(line)) { inGoImports = true; return; }
       if (inGoImports && /^\s*\)/.test(line)) { inGoImports = false; return; }
-      const match = line.match(/^\s*(?:use|import|require|include)\s*[\("']?([^\)"';\s]+)/);
-      const goMatch = inGoImports ? line.match(/["']([^"']+)["']/) : null;
+      const sourceLine = importLines[index] || line;
+      const match = sourceLine.match(/^\s*(?:use|import|require|include)\s*[\("']?([^\)"';\s]+)/);
+      const goMatch = inGoImports ? sourceLine.match(/["']([^"']+)["']/) : null;
       const sourceName = goMatch?.[1] || match?.[1];
       if (sourceName && sourceName !== "(") { const item = { source: sourceName, line: index + 1 }; imports.push(item); dependencies.push(sourceName); }
     });
