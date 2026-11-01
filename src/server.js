@@ -2617,6 +2617,10 @@ function dispatchChatJobs() {
     pausedWorkspaceCodes: pausedChatJobWorkspaces
   });
   for (const job of ready) {
+    if (!ownerCanRunWorkspace(job.ownerSub, job.workspaceCode)) {
+      setChatJobStatus(job, "failed", { error: { message: "Job owner is no longer authorized for this workspace", status: 403 } });
+      continue;
+    }
     startQueuedChatJob(job);
   }
 }
@@ -5859,6 +5863,8 @@ async function createNotification(req, message, level = "info", metadata = null)
     timestamp: new Date().toISOString(),
     level: String(level || "info").slice(0, 16),
     message: String(message || "").slice(0, 1000),
+    workspaceCode: getWorkspaceContext().code,
+    ownerSub: requestOwnerSub(req),
     ...(metadata && typeof metadata === "object" ? { metadata: sanitizeAuditPayload(metadata) } : {})
   };
   notificationStore.unshift(entry);
@@ -7180,6 +7186,13 @@ function cancelSubagentJob(job, reason = "Cancelled by parent") {
 
 function startSubagentJob(job) {
   if (!job || !["awaiting_approval", "queued"].includes(job.status)) return false;
+  if (!ownerCanRunWorkspace(job.ownerSub, job.workspaceCode)) {
+    job.status = "failed";
+    job.completedAt = new Date().toISOString();
+    job.error = { message: "Subagent owner is no longer authorized for this workspace", status: 403 };
+    recordSubagentEvent(job, "owner-revoked", job.error);
+    return false;
+  }
   job.status = "queued";
   recordSubagentEvent(job, "queued", { role: job.role, provider: job.provider, model: job.model });
   queueMicrotask(() => job.workspaceContextStore.run(job.workspaceContext, async () => {
@@ -10863,7 +10876,10 @@ app.get("/api/openapi.json", (_req, res) => {
 app.get("/api/notifications", async (req, res) => {
   try {
     const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
-    const notifications = notificationStore.slice(0, limit);
+    const workspaceCode = getWorkspaceContext().code;
+    const notifications = notificationStore
+      .filter((item) => (req.basicAuthAuthenticated || item.workspaceCode === workspaceCode) && resourceOwnerAllowed(req, item))
+      .slice(0, limit);
     await appendAuditLog(req, "notifications-list", { limit, count: notifications.length });
     return res.json({ notifications });
   } catch (error) {

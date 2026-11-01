@@ -28,6 +28,7 @@ export function serializeChatJobState(jobs, pausedWorkspaceCodes = new Set()) {
       autoCheckpoint: Boolean(job.autoCheckpoint),
       checkpoint: jsonClone(job.checkpoint, null),
       workspaceCode: String(job.workspaceCode || ""),
+      ownerSub: String(job.ownerSub || ""),
       createdAt: String(job.createdAt || ""),
       updatedAt: String(job.updatedAt || ""),
       cancelRequested: Boolean(job.cancelRequested),
