@@ -96,11 +96,15 @@ function parseSource(source, extension) {
   };
 
   if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension)) {
-    try {
-      parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
-      parser = "typescript-estree-validated-regex-index";
-    } catch {
-      parser = "bounded-js-imports";
+    if (rawSource.length <= 128 * 1024) {
+      try {
+        parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
+        parser = "typescript-estree-validated-regex-index";
+      } catch {
+        parser = "bounded-js-imports";
+      }
+    } else {
+      parser = "bounded-regex-large-file";
     }
     addMatches(/\b(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g, "function");
     addMatches(/\b(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/g, "class");

@@ -25,14 +25,14 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname === "/basic-auth/logout") {
-    event.respondWith(fetch(request).finally(() => purgeAuthenticatedCache()));
+    event.respondWith(fetch(request).finally(() => purgeAuthenticatedCache().catch(() => {})));
     return;
   }
   if (request.method !== "GET") return;
   const cacheable = ["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
   if (!cacheable) {
     if (request.mode === "navigate") {
-      event.respondWith(fetch(request).catch(() => caches.match("/offline.html")));
+      event.respondWith(fetch(request).then((response) => response.status === 401 ? purgeAuthenticatedCache().then(() => response) : response).catch(() => caches.match("/offline.html")));
     }
     return;
   }
@@ -44,7 +44,10 @@ self.addEventListener("fetch", (event) => {
     if (response.status === 403) return response;
     if (!response.ok) throw new Error(`network ${response.status}`);
     const copy = response.clone();
-    if (requestGeneration === cacheGeneration) caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
+    if (requestGeneration === cacheGeneration) caches.open(CACHE).then((cache) => {
+      if (requestGeneration !== cacheGeneration) return;
+      return cache.put(request, copy);
+    }).catch(() => {});
     return response;
   }).catch(() => caches.match(request, { ignoreSearch: request.mode === "navigate" }).then((response) => response || caches.match("/offline.html"))));
 });
