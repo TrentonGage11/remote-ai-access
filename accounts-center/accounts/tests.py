@@ -21,6 +21,18 @@ class InvitationTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(get_user_model().objects.filter(email="not-an-email").exists())
 
+        invite, raw = Invitation.issue(self.admin, "weak@example.com")
+        response = self.client.post(reverse("register_from_invite", args=[raw]), {"email": "weak@example.com", "password": "password1234", "password2": "password1234"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_existing_email_does_not_burn_invite(self):
+        get_user_model().objects.create_user("existing@example.com", "A-strong-test-password-123")
+        invite, raw = Invitation.issue(self.admin, "")
+        response = self.client.post(reverse("register_from_invite", args=[raw]), {"email": "existing@example.com", "password": "A-different-strong-password-123", "password2": "A-different-strong-password-123"})
+        self.assertEqual(response.status_code, 400)
+        invite.refresh_from_db()
+        self.assertIsNone(invite.used_at)
+
     def test_invite_registration_creates_account_and_consumes_invite(self):
         invite, raw = Invitation.issue(self.admin, "new@example.com")
         response = self.client.post(reverse("register_from_invite", args=[raw]), {"email": "NEW@EXAMPLE.COM", "password": "A-strong-test-password-123", "password2": "A-strong-test-password-123"})
