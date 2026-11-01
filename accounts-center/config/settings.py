@@ -2,8 +2,12 @@ from pathlib import Path
 import os
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 SECRET_KEY = os.environ.get("ACCOUNT_CENTER_SECRET_KEY", "development-only-change-me")
 DEBUG = os.environ.get("ACCOUNT_CENTER_DEBUG", "false").lower() == "true"
+if not DEBUG and (SECRET_KEY == "development-only-change-me" or len(SECRET_KEY) < 50):
+    raise RuntimeError("ACCOUNT_CENTER_SECRET_KEY must be set to a random value of at least 50 characters")
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("ACCOUNT_CENTER_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if host.strip()]
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
@@ -16,6 +20,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "axes",
     "accounts",
 ]
 
@@ -27,6 +32,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "axes.middleware.AxesMiddleware",
 ]
 
 TEMPLATES = [{
@@ -40,8 +46,15 @@ TEMPLATES = [{
     ]},
 }]
 
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "data" / "accounts.sqlite3"}}
+DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": DATA_DIR / "accounts.sqlite3"}}
 AUTH_USER_MODEL = "accounts.Account"
+AUTHENTICATION_BACKENDS = [
+    "axes.backends.AxesStandaloneBackend",
+    "django.contrib.auth.backends.ModelBackend",
+]
+AXES_FAILURE_LIMIT = 5
+AXES_COOLOFF_TIME = 1
+AXES_RESET_ON_SUCCESS = True
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 12}},
@@ -51,11 +64,23 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGIN_URL = "/login/"
+LOGIN_REDIRECT_URL = "/"
+SESSION_COOKIE_NAME = "__Host-raa_accounts_session"
+SESSION_COOKIE_AGE = 12 * 60 * 60
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = os.environ.get("ACCOUNT_CENTER_COOKIE_SECURE", "true").lower() == "true"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
-ACCOUNT_ADMIN_EMAIL = os.environ.get("ACCOUNT_ADMIN_EMAIL", "gage@tg11.org").strip().lower()
+SECURE_SSL_REDIRECT = os.environ.get("ACCOUNT_CENTER_SSL_REDIRECT", "true").lower() == "true"
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_HSTS_SECONDS = int(os.environ.get("ACCOUNT_CENTER_HSTS_SECONDS", "31536000"))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+SECURE_HSTS_PRELOAD = True
+CSRF_TRUSTED_ORIGINS = [origin.strip().rstrip("/") for origin in os.environ.get("ACCOUNT_CENTER_CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()]
+ACCOUNT_ADMIN_EMAIL = os.environ.get("ACCOUNT_ADMIN_EMAIL", "").strip().lower()
+if not ACCOUNT_ADMIN_EMAIL and not DEBUG:
+    raise RuntimeError("ACCOUNT_ADMIN_EMAIL must be set in production")
 INVITE_TTL_HOURS = max(1, min(168, int(os.environ.get("ACCOUNT_INVITE_TTL_HOURS", "72"))))

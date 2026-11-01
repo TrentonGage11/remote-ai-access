@@ -1,14 +1,20 @@
 import hashlib
 import secrets
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from django.db.models.functions import Lower
+from django.core.validators import validate_email
 from django.utils import timezone
 
 
 class AccountManager(BaseUserManager):
+    def get_by_natural_key(self, username):
+        return self.get(email__iexact=str(username).strip().lower())
+
     def create_user(self, email, password=None, **extra_fields):
         email = self.normalize_email(email).lower()
         if not email:
@@ -30,6 +36,7 @@ class Account(AbstractBaseUser, PermissionsMixin):
         ADMIN = "admin", "Administrator"
         USER = "user", "User"
 
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     email = models.EmailField(unique=True)
     display_name = models.CharField(max_length=120, blank=True)
     role = models.CharField(max_length=16, choices=Role.choices, default=Role.USER)
@@ -41,6 +48,18 @@ class Account(AbstractBaseUser, PermissionsMixin):
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
     objects = AccountManager()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(Lower("email"), name="accounts_email_ci_unique")]
+
+    def save(self, *args, **kwargs):
+        self.email = str(self.email or "").strip().lower()
+        super().save(*args, **kwargs)
+
+    def clean(self):
+        self.email = str(self.email or "").strip().lower()
+        validate_email(self.email)
+        super().clean()
 
     def __str__(self):
         return self.email
@@ -68,11 +87,14 @@ class Invitation(models.Model):
         return invite, raw
 
     def consume(self, raw_token):
-        if self.used_at or self.revoked_at or self.expires_at <= timezone.now():
-            return False
         digest = hashlib.sha256(str(raw_token).encode()).hexdigest()
         if not secrets.compare_digest(digest, self.token_hash):
             return False
-        self.used_at = timezone.now()
-        self.save(update_fields=["used_at"])
-        return True
+        now = timezone.now()
+        updated = type(self).objects.filter(
+            pk=self.pk,
+            used_at__isnull=True,
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+        ).update(used_at=now)
+        return updated == 1

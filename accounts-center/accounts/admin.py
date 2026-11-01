@@ -20,3 +20,8 @@ class InvitationAdmin(admin.ModelAdmin):
     list_display = ("email", "created_at", "expires_at", "used_at", "revoked_at")
     readonly_fields = ("token_hash", "created_at", "used_at")
     search_fields = ("email",)
+
+    def has_add_permission(self, request):
+        # Invites must be generated through Invitation.issue() so the raw
+        # single-use token is shown exactly once and never stored in Django.
+        return False
