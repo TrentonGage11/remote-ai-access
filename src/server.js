@@ -448,6 +448,7 @@ const apiKeyExemptPathPrefixes = String(process.env.API_KEY_EXEMPT_PATH_PREFIXES
   .map((item) => String(item || "").trim())
   .filter(Boolean);
 const apiKeyRequireHeaderOnly = String(process.env.API_KEY_REQUIRE_HEADER_ONLY || "true").trim().toLowerCase() !== "false";
+const internalApiToken = randomBytes(32).toString("hex");
 const browserFileSessionCookieName = "raa_file_session";
 const browserFileSessionTtlMs = 2 * 60 * 60 * 1000;
 const browserFileSessions = new Map();
@@ -1033,7 +1034,10 @@ function workspaceCodeAllowedForRequest(req, workspaceCode) {
   const code = normalizeWorkspaceCode(workspaceCode);
   if (!code) return false;
   if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(code)) return false;
-  if (!oidcWorkspaceOwnershipEnabled || !req?.oidcSubject) return true;
+  if (!oidcWorkspaceOwnershipEnabled) return true;
+  if (req?.basicAuthAuthenticated) return true;
+  if (req?.internalWorkspaceCode === code) return true;
+  if (!req?.oidcSubject) return false;
   const identity = String(req.oidcSubject).trim().toLowerCase();
   return Boolean(identity && oidcWorkspaceOwners.get(identity)?.has(code));
 }
@@ -5698,8 +5702,10 @@ async function callInternalApiFromAgent(args = {}) {
     }
 
     const workspaceCode = getWorkspaceContext().code;
-    if (workspaceCode && !headers["x-workspace-code"] && !headers["X-Workspace-Code"]) {
+    if (workspaceCode) {
+      for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-workspace-code") delete headers[key];
       headers["x-workspace-code"] = workspaceCode;
+      headers["x-raa-internal-token"] = internalApiToken;
     }
 
     const security = getEffectiveSecuritySettingsSync();
@@ -8614,6 +8620,7 @@ function basicAuthCredentialsMatch(username, password) {
 }
 
 function hasBasicAuthSession(req) {
+  if (!authEnabled || !authUser || !authPass) return false;
   const token = parseCookieHeader(req.headers.cookie || "")[BASIC_AUTH_SESSION_COOKIE];
   const tokenFingerprint = token ? createHash("sha256").update(token).digest("hex") : "";
   if (tokenFingerprint && revokedBasicAuthSessions.has(tokenFingerprint)) return false;
@@ -8649,6 +8656,7 @@ async function oidcDiscovery() {
 }
 
 function chatArchiveSubject(req) {
+  if (req.basicAuthAuthenticated && authEnabled && authUser) return `basic-auth:${authUser}`;
   const oidc = oidcSession(req);
   if (oidc?.sub) return `oidc:${oidc.sub}`;
   if (authEnabled && authUser) return `basic-auth:${authUser}`;
@@ -8849,6 +8857,14 @@ app.use(
     legacyHeaders: false
   })
 );
+
+app.use("/api", (req, _res, next) => {
+  const provided = String(req.headers["x-raa-internal-token"] || "");
+  if (provided && provided === internalApiToken) {
+    req.internalWorkspaceCode = normalizeWorkspaceCode(req.headers["x-workspace-code"]);
+  }
+  next();
+});
 
 app.use("/api", (req, res, next) => {
   const security = getEffectiveSecuritySettingsSync();
@@ -9211,7 +9227,7 @@ app.post("/api/session/workspace", (req, res) => {
   if (!code) {
     return res.status(400).json({ error: "accessCode is required (letters, numbers, _ or -)" });
   }
-  if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(code)) {
+  if (!workspaceCodeAllowedForRequest(req, code)) {
     return res.status(403).json({ error: "workspace access code is not allowed" });
   }
   setWorkspaceCookie(res, code);
@@ -9936,7 +9952,7 @@ app.delete("/api/chat/subagents/:subagentId", async (req, res) => {
 
 app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
   const requestOrigin = String(req.headers.origin || "").trim();
-  if (!requestOrigin || !req.basicAuthAuthenticated) {
+  if (!requestOrigin || ((authEnabled || oidcEnabled) && !req.basicAuthAuthenticated)) {
     return res.status(403).json({ error: "coding subagent approval requires an authenticated browser session" });
   }
   const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
@@ -9968,7 +9984,7 @@ app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
 app.post("/api/chat/subagents/:subagentId/tdd-approve", async (req, res) => {
   try {
     const requestOrigin = String(req.headers.origin || "").trim();
-    if (!requestOrigin || !req.basicAuthAuthenticated) {
+    if (!requestOrigin || ((authEnabled || oidcEnabled) && !req.basicAuthAuthenticated)) {
       return res.status(403).json({ error: "TDD approval requires an authenticated browser session" });
     }
     const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
@@ -10371,7 +10387,7 @@ app.get("/api/operations/tool-containers", async (_req, res) => {
 
 app.delete("/api/operations/tool-containers", async (req, res) => {
   const requestOrigin = String(req.headers.origin || "").trim();
-  if (!requestOrigin || !req.basicAuthAuthenticated) {
+  if (!requestOrigin || ((authEnabled || oidcEnabled) && !req.basicAuthAuthenticated)) {
     return res.status(403).json({ error: "managed container cleanup requires an authenticated browser session" });
   }
   if (String(req.body?.confirmation || "") !== MANAGED_TOOL_CONTAINER_CONFIRMATION) {
