@@ -234,7 +234,8 @@ const terminalDockerImage = String(process.env.TERMINAL_DOCKER_IMAGE || "node:20
 const terminalDockerMemory = String(process.env.TERMINAL_DOCKER_MEMORY || "1g").trim() || "1g";
 const terminalDockerCpus = String(process.env.TERMINAL_DOCKER_CPUS || "1.0").trim() || "1.0";
 const terminalDockerPidsLimit = Math.max(64, Math.min(2048, Number(process.env.TERMINAL_DOCKER_PIDS_LIMIT || 256)));
-const terminalDockerNetwork = String(process.env.TERMINAL_DOCKER_NETWORK || "none").trim() || "none";
+const configuredTerminalDockerNetwork = String(process.env.TERMINAL_DOCKER_NETWORK || "none").trim().toLowerCase();
+const terminalDockerNetwork = ["none", "bridge"].includes(configuredTerminalDockerNetwork) ? configuredTerminalDockerNetwork : "none";
 const terminalDockerShellCommandLines = String(process.env.TERMINAL_DOCKER_SHELL_COMMAND_LINES || "true").trim().toLowerCase() !== "false";
 const defaultTerminalDockerAllowedImages = [
   terminalDockerImage,
@@ -2667,7 +2668,12 @@ async function pollGitRecipeTriggers() {
       if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) continue;
       schedule.lastGitChangeAt = new Date(now).toISOString();
       schedule.gitTriggerInFlight = true;
-      await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
+      try {
+        await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
+      } catch (error) {
+        schedule.gitTriggerInFlight = false;
+        throw error;
+      }
       await saveAgentRecipeSchedules();
     } catch (error) {
       console.error(`Git recipe trigger failed for ${schedule.id}:`, error?.message || error);
@@ -4349,6 +4355,9 @@ async function runWorkspaceCommandInDocker(commandName, commandArgs, cwdRel, tim
   const image = normalizeRequestedDockerImage(dockerImage);
   const inContainerCwd = cwdRel ? `/workspace/${cwdRel}` : "/workspace";
   const containerName = `raa-tool-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
+  const gid = typeof process.getgid === "function" ? process.getgid() : 1000;
+  if (uid === 0 || gid === 0) throw new Error("refusing Docker workspace execution as root");
   const dockerArgs = [
     "run",
     "--rm",
@@ -4367,7 +4376,7 @@ async function runWorkspaceCommandInDocker(commandName, commandArgs, cwdRel, tim
     "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
     "-v", `${sandboxRoot}:/workspace`,
     "-v", `${path.join(sandboxRoot, ".git")}:/workspace/.git:ro`,
-    "--user", `${typeof process.getuid === "function" ? process.getuid() : 1000}:${typeof process.getgid === "function" ? process.getgid() : 1000}`,
+    "--user", `${uid}:${gid}`,
     "-w", inContainerCwd
   ];
 
@@ -4490,7 +4499,8 @@ async function runDockerShellCommand(commandLine, cwdPath, timeoutMs, options = 
 
 async function runSingleSafeTerminalCommand(commandName, args, cwdPath, timeoutMs, options = {}) {
   const name = String(commandName || "").trim().toLowerCase();
-  if (terminalRuntime === "host" && (authEnabled || allowedWorkspaceCodes.length > 0)) {
+  const securitySettings = getEffectiveSecuritySettingsSync();
+  if (terminalRuntime === "host" && (authEnabled || apiKeyAuthEnabled || allowedWorkspaceCodes.length > 0 || securitySettings.apiKeyAuthEnabled)) {
     throw new Error("host terminal runtime is disabled when authentication or workspace allow-listing is enabled; use TERMINAL_RUNTIME=docker");
   }
   if (blockedTerminalCommandsAlways.has(name)) {

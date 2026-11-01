@@ -4,13 +4,22 @@ self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+    .then(() => caches.open(CACHE))
+    .then((cache) => cache.keys().then((requests) => Promise.all(requests
+      .filter((request) => !SHELL.includes(new URL(request.url).pathname + (new URL(request.url).search || "")))
+      .map((request) => cache.delete(request)))))
+    .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === "/basic-auth/logout") {
+    event.respondWith(fetch(request).finally(() => caches.delete(CACHE)));
+    return;
+  }
   const cacheable = ["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
   if (!cacheable) {
     if (request.mode === "navigate") {

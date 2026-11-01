@@ -18,15 +18,40 @@ function relativeFile(root, file) {
 function addSymbol(symbols, kind, name, line, exported = false) {
   const clean = String(name || "").trim();
   if (!clean) return;
+  if (symbols.some((item) => item.kind === kind && item.name === clean.slice(0, 200) && item.line === line)) return;
   symbols.push({ kind, name: clean.slice(0, 200), line, exported: Boolean(exported) });
 }
 
 function maskCommentsAndStrings(source) {
-  return String(source || "")
-    .replace(/\/\*[\s\S]*?\*\//g, (value) => value.replace(/[^\n]/g, " "))
-    .replace(/(^|\s)\/\/.*$/gm, (value) => value.replace(/[^\n]/g, " "))
-    .replace(/(^|\s)#.*$/gm, (value) => value.replace(/[^\n]/g, " "))
-    .replace(/(['"`])(?:\\.|(?!\1)[\s\S])*?\1/g, (value) => value.replace(/[^\n]/g, " "));
+  const text = String(source || "");
+  const out = text.split("");
+  let quote = "";
+  let escaped = false;
+  let blockComment = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1] || "";
+    if (blockComment) {
+      if (ch === "*" && next === "/") { out[i] = " "; out[i + 1] = " "; i += 1; blockComment = false; }
+      else if (ch !== "\n" && ch !== "\r") out[i] = " ";
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\" && !escaped) { out[i] = " "; escaped = true; continue; }
+      if (ch === quote && !escaped) { out[i] = " "; quote = ""; }
+      else if (ch !== "\n" && ch !== "\r") out[i] = " ";
+      escaped = false;
+      continue;
+    }
+    if (ch === "/" && next === "*") { out[i] = " "; out[i + 1] = " "; i += 1; blockComment = true; continue; }
+    if ((ch === "/" && next === "/") || (ch === "#" && (i === 0 || /\s/.test(text[i - 1])))) {
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") { out[i] = " "; i += 1; }
+      i -= 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") { out[i] = " "; quote = ch; escaped = false; }
+  }
+  return out.join("");
 }
 
 function stripComments(source) {
