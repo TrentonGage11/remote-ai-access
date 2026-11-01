@@ -6,6 +6,7 @@ import {
   isValidTimeZone,
   nextDailyRunAt,
   normalizeAgentRecipeSchedule
+  , normalizeGitChangeTrigger
 } from "../src/agent-recipe-schedule.js";
 
 test("calculates bounded interval schedules", () => {
@@ -27,4 +28,10 @@ test("normalizes invalid daily fields conservatively", () => {
   assert.equal(schedule.dailyTime, "09:00");
   assert.equal(schedule.timeZone, "UTC");
   assert.equal(schedule.nextRunAt, "2026-08-25T09:00:00.000Z");
+});
+
+test("normalizes opt-in Git change triggers safely", () => {
+  const trigger = normalizeGitChangeTrigger({ enabled: true, branch: "main", paths: ["src", "../secret", "src"], debounceMinutes: 9999 });
+  assert.deepEqual(trigger, { enabled: true, branch: "main", paths: ["src"], debounceMinutes: 1440 });
+  assert.equal(normalizeAgentRecipeSchedule({ gitChange: { enabled: true } }).gitChange.enabled, true);
 });

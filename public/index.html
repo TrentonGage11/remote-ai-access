@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Remote AI Access</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0d2b20" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -14,6 +16,7 @@
     <link rel="stylesheet" href="styles.css?v=20261031b" />
   </head>
   <body>
+    <div id="offlineBanner" class="offline-banner" hidden>Offline mode: drafts stay local until you reconnect.</div>
     <div class="bg-glow bg-glow-a" aria-hidden="true"></div>
     <div class="bg-glow bg-glow-b" aria-hidden="true"></div>
 
@@ -402,6 +405,12 @@
         </section>
       </section>
     </main>
+    <script>
+      if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+      const banner = document.getElementById("offlineBanner");
+      const update = () => { if (banner) banner.hidden = navigator.onLine; };
+      addEventListener("online", update); addEventListener("offline", update); update();
+    </script>
 
     <div id="commandPalette" class="command-palette" hidden>
       <div class="command-palette-backdrop" data-command-palette-close></div>

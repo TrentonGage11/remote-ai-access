@@ -17,6 +17,8 @@
   --code-key: #0b6b42;
 }
 
+.offline-banner { position: fixed; z-index: 20; inset: 0 0 auto; padding: .55rem 1rem; text-align: center; background: #7a4b12; color: #fff4d6; font-weight: 700; }
+
 [data-theme="dark"] {
   --ink: #dbf8eb;
   --paper: #0f1513;

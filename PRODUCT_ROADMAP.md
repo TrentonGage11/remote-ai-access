@@ -8,9 +8,8 @@ and **planned** has not been implemented yet.
 
 ## Next recommended slice
 
-Finish the opt-in TDD workflow in the live coding-job runner by preserving its
-explicit commit gate, then feed workspace code-map results into agent context so
-edits can target relevant symbols without loading the whole tree.
+Harden the newly deployed triggers, Git-history import, and offline recovery with
+production telemetry before adding deeper parser-specific indexing.
 
 ## Current Delivery Batch
 
@@ -24,7 +23,7 @@ edits can target relevant symbols without loading the whole tree.
 
 ### 1. Agent Run Queue
 
-Status: deployed
+Status: deployed; Git-change triggers added in this batch
 
 - Priority ordering: urgent, high, normal, low
 - Bounded concurrent execution
@@ -42,7 +41,7 @@ Status: deployed
 - Time zone aware scheduling
 - Missed-run policy and overlap prevention
 - Queue integration, notifications, evidence, and audit records
-- Next: optional Git-change triggers
+- Optional Git-change triggers support branch/path filters, debounce, queue integration, and audit records
 
 ### 3. File Lab Workspace Search
 
@@ -89,20 +88,20 @@ Status: deployed
 
 ### 8. Portable Workspace Bundles
 
-Status: deployed; metadata restore remains intentionally selective
+Status: deployed; portable Git-history import is opt-in and bounded
 
 - Export selected files, context, recipes, settings, snapshots, and audit history
 - Password-encrypted bundles
 - Import preview, conflict policy, and selective file restore
 - Optional recipe and audit-history restore, with imported recipes disabled by default
-- Git snapshot references are previewable but are not treated as portable commits
+- Git snapshot references remain previewable; an opt-in Git bundle can import history as remote refs without replacing `.git`
 - Bundle payloads are capped at 25 MiB with a bundle-only 40 MiB JSON request ceiling
 
 ## Follow-up Features
 
 ### Interactive Human-in-the-Loop Flows
 
-Status: implemented foundation; expansion remains
+Status: implemented foundation; richer choice/approval surfaces deployed
 
 Agent workflows may pause in a durable `needs_input` state when they need a
 choice, clarification, or explicit approval. The server will create a
@@ -114,13 +113,13 @@ handled idempotently and every transition is audit logged. This is also the
 mechanism for TDD commit approval, chaos-review findings, deployment gates, and
 long-running scheduled recipes.
 
-The durable question state, workspace notifications, inline chat answers, and
-resume path are implemented and deployed. Remaining expansion includes richer
-choice/approval surfaces and additional expiry/notification polish.
+The durable question state, workspace notifications, inline chat answers, resume
+path, and choice/approval notification surface are implemented and deployed.
+Additional product-specific question templates remain optional polish.
 
 ### Phase 1: Agent Verification Workflows
 
-Status: in progress
+Status: deployed foundation; semantic dependency metadata added in this batch
 
 - TDD state machine: tests-first, bounded execution/repair attempts, captured
   stdout/stderr, and a commit-ready state only after a passing test result.
@@ -129,9 +128,9 @@ Status: in progress
   `commitReady` only after a pass, and provides an explicit commit-approval UI.
 - Optimizer/reviewer graph: **deployed** implementation pass followed by
   independent edge-case and security review, with explicit artifact acceptance.
-- Workspace code map v1: **deployed** as a workspace-scoped cached `/api/files/code-map`
-  index of symbols/imports with bounded regex fallback when a language parser is
-  unavailable. It skips dependency/build folders and large files.
+- Workspace code map: **deployed** as a workspace-scoped cached `/api/files/code-map`
+  index of symbols/imports/dependencies with bounded parser labels and regex
+  fallback. It skips dependency/build folders and large files.
 - No automatic commit or deployment: **done guardrail**; the existing write and Git approval gates
   remain authoritative.
 
@@ -143,21 +142,22 @@ Wikimedia Commons search returns source/license metadata. Configured OpenAI, xAI
 
 ### Command Palette
 
-Status: planned
+Status: deployed
 
 Search and launch chats, files, tools, pages, snapshots, recipes, and queue actions from one keyboard-first surface.
 
 ### Provider Comparison Mode
 
-Status: planned
+Status: deployed
 
 Run one prompt against selected providers and compare output, latency, token use, estimated cost, and tool evidence.
 
 ### PWA and Offline Shell
 
-Status: planned
+Status: deployed foundation
 
-Installable UI, cached local history, reconnect recovery, and safe deferred uploads or queue submissions.
+Installable UI shell, offline fallback, cached static assets, and explicit offline
+status are deployed. API actions remain network-only and are not silently queued.
 
 ### Share Analytics
 
@@ -174,8 +174,6 @@ Views, downloads, last access, expiration warnings, revocation, and one-click ex
 
 ## Recommended follow-on order
 
-1. Finish the Portable Workspace Bundles UI with encrypted export, import preview,
-   conflict handling, and selective restore.
-2. Expand human-in-the-loop questions into richer approval, clarification, and
-   scheduled-recipe interactions.
-3. Add the Command Palette, Provider Comparison Mode, and PWA/offline shell.
+1. Add richer product-specific approval templates and offline draft recovery.
+2. Add parser-specific code-map edges where a supported parser is available.
+3. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.

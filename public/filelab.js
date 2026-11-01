@@ -202,6 +202,7 @@ const codeMapResultsEl = document.getElementById("codeMapResults");
 const bundlePathsInputEl = document.getElementById("bundlePathsInput");
 const bundlePasswordInputEl = document.getElementById("bundlePasswordInput");
 const bundleMetadataInputEl = document.getElementById("bundleMetadataInput");
+const bundleGitHistoryInputEl = document.getElementById("bundleGitHistoryInput");
 const bundleExportBtnEl = document.getElementById("bundleExportBtn");
 const bundleFileInputEl = document.getElementById("bundleFileInput");
 const bundlePreviewBtnEl = document.getElementById("bundlePreviewBtn");
@@ -1743,7 +1744,7 @@ async function loadCodeMap(forceRefresh = false) {
     const data = await apiJson(`/api/files/code-map?${query.toString()}`);
     renderCodeMap(data);
     const summary = data.summary || {};
-    codeMapSummaryEl.textContent = `${summary.fileCount || 0} files · ${summary.symbolCount || 0} symbols · ${summary.importCount || 0} imports`;
+    codeMapSummaryEl.textContent = `${summary.fileCount || 0} files · ${summary.symbolCount || 0} symbols · ${summary.importCount || 0} imports · ${summary.dependencyCount || 0} dependencies`;
     codeMapStatusEl.textContent = `${summary.fileCount || 0} files indexed${summary.skippedCount ? ` · ${summary.skippedCount} skipped` : ""}.`;
   } catch (error) {
     codeMapStatusEl.textContent = `Code map error: ${error.message}`;
@@ -1756,7 +1757,7 @@ async function loadCodeMap(forceRefresh = false) {
 function renderBundlePreview(data) {
   bundlePreviewEl.replaceChildren();
   selectedBundlePaths = new Set();
-  selectedBundleMetadata = { recipes: false, audit: false };
+  selectedBundleMetadata = { recipes: false, audit: false, gitHistory: false };
   for (const file of Array.isArray(data.files) ? data.files : []) {
     const label = document.createElement("label");
     const checkbox = document.createElement("input");
@@ -1769,7 +1770,7 @@ function renderBundlePreview(data) {
     bundlePreviewEl.append(label);
   }
   const metadata = data.metadata || {};
-  if (metadata.recipes || metadata.audit || metadata.snapshots) {
+  if (metadata.recipes || metadata.audit || metadata.snapshots || metadata.gitHistory) {
     const heading = document.createElement("strong");
     heading.className = "workspace-bundle-metadata-heading";
     heading.textContent = "Optional metadata restore";
@@ -1792,14 +1793,23 @@ function renderBundlePreview(data) {
       label.append(checkbox, document.createTextNode(` Restore ${metadata.audit} audit entr${metadata.audit === 1 ? "y" : "ies"}`));
       bundlePreviewEl.append(label);
     }
+    if (metadata.gitHistory) {
+      const label = document.createElement("label");
+      label.className = "workspace-bundle-metadata-option";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.addEventListener("change", () => { selectedBundleMetadata.gitHistory = checkbox.checked; });
+      label.append(checkbox, document.createTextNode(" Restore portable Git history as remote bundle refs"));
+      bundlePreviewEl.append(label);
+    }
     if (metadata.snapshots) {
       const note = document.createElement("span");
       note.className = "workspace-bundle-metadata-note";
-      note.textContent = `${metadata.snapshots} Git snapshot reference(s) included for inspection; Git commits are not portable in this bundle.`;
+      note.textContent = `${metadata.snapshots} Git snapshot reference(s) included${metadata.gitHistory ? "; portable Git history is included." : "; enable portable Git history during export to include commits."}`;
       bundlePreviewEl.append(note);
     }
   }
-  bundleRestoreBtnEl.disabled = !data.files?.length && !metadata.recipes && !metadata.audit;
+  bundleRestoreBtnEl.disabled = !data.files?.length && !metadata.recipes && !metadata.audit && !metadata.gitHistory;
 }
 
 bundleFileInputEl?.addEventListener("change", async () => {
@@ -1814,7 +1824,7 @@ bundleExportBtnEl?.addEventListener("click", async () => {
   try {
     const password = String(bundlePasswordInputEl.value || "");
     const paths = String(bundlePathsInputEl.value || "").split(/\r?\n/).map((item) => normalizeRelativePath(item)).filter(Boolean);
-    const data = await apiJson("/api/files/bundles/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paths, password, includeMetadata: Boolean(bundleMetadataInputEl?.checked) }) });
+    const data = await apiJson("/api/files/bundles/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paths, password, includeMetadata: Boolean(bundleMetadataInputEl?.checked || bundleGitHistoryInputEl?.checked), includeGitHistory: Boolean(bundleGitHistoryInputEl?.checked) }) });
     const blob = new Blob([data.bundle], { type: "application/octet-stream" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);

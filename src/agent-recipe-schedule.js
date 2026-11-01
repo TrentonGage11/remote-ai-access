@@ -1,5 +1,19 @@
 const MAX_INTERVAL_MINUTES = 30 * 24 * 60;
 
+export function normalizeGitChangeTrigger(input) {
+  const raw = input && typeof input === "object" ? input : {};
+  const paths = [...new Set((Array.isArray(raw.paths) ? raw.paths : String(raw.paths || "").split(","))
+    .map((value) => String(value || "").trim().replaceAll("\\", "/"))
+    .filter((value) => value && !value.startsWith("/") && !value.includes("..")))]
+    .slice(0, 32);
+  return {
+    enabled: raw.enabled === true,
+    branch: String(raw.branch || "").trim().slice(0, 120),
+    paths,
+    debounceMinutes: Math.max(0, Math.min(1440, Number(raw.debounceMinutes || 5)))
+  };
+}
+
 export function normalizeScheduleKind(value) {
   const kind = String(value || "once").trim().toLowerCase();
   return ["once", "interval", "daily"].includes(kind) ? kind : "once";
@@ -71,7 +85,8 @@ export function normalizeAgentRecipeSchedule(input, nowMs = Date.now()) {
     runAt: input?.runAt || new Date(nowMs + 60_000).toISOString(),
     intervalMinutes,
     dailyTime,
-    timeZone
+    timeZone,
+    gitChange: normalizeGitChangeTrigger(input?.gitChange)
   };
   return { ...schedule, nextRunAt: calculateNextRunAt(schedule, nowMs) };
 }

@@ -1,0 +1,10 @@
+{
+  "name": "Remote AI Access",
+  "short_name": "Remote AI",
+  "start_url": "/?source=pwa",
+  "display": "standalone",
+  "background_color": "#071511",
+  "theme_color": "#0d2b20",
+  "description": "Private multi-provider AI workspace",
+  "icons": []
+}

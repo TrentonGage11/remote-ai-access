@@ -51,7 +51,8 @@ import {
 } from "./provider-config.js";
 import {
   calculateNextRunAt,
-  normalizeAgentRecipeSchedule
+  normalizeAgentRecipeSchedule,
+  normalizeGitChangeTrigger
 } from "./agent-recipe-schedule.js";
 import {
   isSubagentWritePathAllowed,
@@ -214,6 +215,7 @@ const uploadSessionStore = new Map();
 const chatJobStore = new Map();
 const pausedChatJobWorkspaces = new Set();
 const agentRecipeScheduleStore = new Map();
+let gitRecipePollTimer = null;
 const subagentJobStore = new Map();
 const runtimeMetricHistory = new Map();
 const providerLatencyHistory = new Map();
@@ -2512,6 +2514,52 @@ function publicAgentRecipeSchedule(schedule) {
   };
 }
 
+async function workspaceGitFingerprint(workspaceCode) {
+  const context = workspaceContextForCode(workspaceCode);
+  return workspaceContextStore.run(context, async () => {
+    const branch = String((await runGit(["branch", "--show-current"], true)).stdout || "").trim();
+    const status = String((await runGit(["status", "--porcelain=v1", "--untracked-files=all"], true)).stdout || "");
+    return { branch, status, fingerprint: createHash("sha256").update(`${branch}\0${status}`).digest("hex") };
+  });
+}
+
+function gitChangeMatches(schedule, snapshot) {
+  const trigger = normalizeGitChangeTrigger(schedule?.gitChange);
+  if (!trigger.enabled || (trigger.branch && trigger.branch !== snapshot.branch)) return false;
+  if (!trigger.paths.length) return true;
+  const changedPaths = snapshot.status.split(/\r?\n/).map((line) => line.slice(3).trim().replace(/^"|"$/g, "")).filter(Boolean);
+  return changedPaths.some((changed) => trigger.paths.some((pattern) => {
+    const prefix = pattern.replace(/\*+$/, "");
+    return changed === pattern || (prefix && changed.startsWith(`${prefix}/`));
+  }));
+}
+
+async function pollGitRecipeTriggers() {
+  const schedules = [...agentRecipeScheduleStore.values()].filter((schedule) => schedule.enabled && schedule.gitChange?.enabled);
+  for (const schedule of schedules) {
+    try {
+      const snapshot = await workspaceGitFingerprint(schedule.workspaceCode);
+      if (!schedule.gitChangeFingerprint) { schedule.gitChangeFingerprint = snapshot.fingerprint; continue; }
+      if (snapshot.fingerprint === schedule.gitChangeFingerprint) continue;
+      schedule.gitChangeFingerprint = snapshot.fingerprint;
+      const now = Date.now();
+      const debounceMs = Number(schedule.gitChange?.debounceMinutes || 0) * 60_000;
+      if (schedule.lastGitChangeAt && now - Date.parse(schedule.lastGitChangeAt) < debounceMs) continue;
+      if (!gitChangeMatches(schedule, snapshot)) continue;
+      schedule.lastGitChangeAt = new Date(now).toISOString();
+      await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
+    } catch (error) {
+      console.error(`Git recipe trigger failed for ${schedule.id}:`, error?.message || error);
+    }
+  }
+  gitRecipePollTimer = setTimeout(() => pollGitRecipeTriggers().catch((error) => console.error("Git recipe poll failed:", error?.message || error)), 30_000);
+}
+
+function startGitRecipeTriggerPolling() {
+  if (gitRecipePollTimer) clearTimeout(gitRecipePollTimer);
+  gitRecipePollTimer = setTimeout(() => pollGitRecipeTriggers().catch((error) => console.error("Git recipe poll failed:", error?.message || error)), 30_000);
+}
+
 async function saveAgentRecipeSchedules() {
   await fsp.mkdir(path.dirname(agentRecipeScheduleDbPath), { recursive: true });
   const schedules = [...agentRecipeScheduleStore.values()].map((schedule) => {
@@ -2562,7 +2610,7 @@ function armAgentRecipeSchedule(schedule) {
   }, boundedDelay);
 }
 
-async function runScheduledAgentRecipe(scheduleId) {
+async function runScheduledAgentRecipe(scheduleId, options = {}) {
   const schedule = agentRecipeScheduleStore.get(scheduleId);
   if (!schedule?.enabled) return;
   const previousJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
@@ -2595,15 +2643,16 @@ async function runScheduledAgentRecipe(scheduleId) {
         name: schedule.name,
         jobId: job.id,
         provider: schedule.provider,
-        model: schedule.model
+        model: schedule.model,
+        trigger: options.trigger || "schedule"
       });
     });
   }
 
-  if (schedule.kind === "once") {
+  if (!options.trigger && schedule.kind === "once") {
     schedule.enabled = false;
     schedule.nextRunAt = null;
-  } else {
+  } else if (!options.trigger) {
     schedule.nextRunAt = calculateNextRunAt(schedule, Date.now());
   }
   await saveAgentRecipeSchedules();
@@ -2616,7 +2665,7 @@ async function loadAgentRecipeSchedules() {
     const parsed = JSON.parse(raw);
     for (const item of Array.isArray(parsed?.schedules) ? parsed.schedules : []) {
       if (!item?.id || !item?.workspaceCode || !item?.prompt) continue;
-      const schedule = { ...item, timer: null };
+      const schedule = { ...item, gitChange: normalizeGitChangeTrigger(item.gitChange), timer: null };
       if (schedule.enabled && (!schedule.nextRunAt || Date.parse(schedule.nextRunAt) <= Date.now())) {
         schedule.nextRunAt = new Date(Date.now() + 1000).toISOString();
       }
@@ -4752,6 +4801,20 @@ async function createManualSnapshot(message) {
   await commitSandboxSnapshot(msg);
   const snapshots = await listGitSnapshots(1);
   return snapshots[0] || null;
+}
+
+async function exportWorkspaceGitBundle() {
+  const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-git-bundle-"));
+  const bundlePath = path.join(tempRoot, "workspace.bundle");
+  try {
+    const result = await runGit(["bundle", "create", bundlePath, "--all"], true);
+    if (result.code) return null;
+    const stat = await fsp.stat(bundlePath);
+    if (stat.size > 20 * 1024 * 1024) return { skipped: true, bytes: stat.size, reason: "git bundle exceeds 20 MiB portability limit" };
+    return { content: (await fsp.readFile(bundlePath)).toString("base64"), bytes: stat.size };
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function restoreSnapshot(ref) {
@@ -9318,6 +9381,11 @@ app.patch("/api/chat/recipe-schedules/:scheduleId", async (req, res) => {
   if (!schedule) return res.status(404).json({ error: "schedule not found" });
   if (schedule.workspaceCode !== getWorkspaceContext().code) return res.status(403).json({ error: "schedule belongs to a different workspace" });
   schedule.enabled = req.body?.enabled !== false;
+  if (req.body?.gitChange !== undefined) {
+    schedule.gitChange = normalizeGitChangeTrigger(req.body.gitChange);
+    schedule.gitChangeFingerprint = null;
+    schedule.lastGitChangeAt = null;
+  }
   if (schedule.enabled && !schedule.nextRunAt) schedule.nextRunAt = calculateNextRunAt(schedule, Date.now());
   await saveAgentRecipeSchedules();
   armAgentRecipeSchedule(schedule);
@@ -11028,13 +11096,15 @@ app.post("/api/files/snapshots", async (req, res) => {
 app.post("/api/files/bundles/export", async (req, res) => {
   try {
     const { files, totalBytes } = await collectWorkspaceBundleFiles(req.body?.paths);
-    const includeMetadata = Boolean(req.body?.includeMetadata);
+    const includeGitHistory = Boolean(req.body?.includeGitHistory);
+    const includeMetadata = Boolean(req.body?.includeMetadata || includeGitHistory);
     const metadata = includeMetadata ? {
       snapshots: await listGitSnapshots(100),
       audit: await readAuditEntries(200),
       recipes: [...agentRecipeScheduleStore.values()]
         .filter((schedule) => schedule.workspaceCode === getWorkspaceContext().code)
-        .map(({ timer, ...schedule }) => schedule)
+        .map(({ timer, ...schedule }) => schedule),
+      gitBundle: includeGitHistory ? await exportWorkspaceGitBundle() : null
     } : null;
     const bundle = {
       version: 1,
@@ -11045,7 +11115,7 @@ app.post("/api/files/bundles/export", async (req, res) => {
     };
     const bundleText = encryptWorkspaceBundle(bundle, req.body?.password);
     await appendAuditLog(req, "workspace-bundle-export", { count: files.length, bytes: totalBytes });
-    return res.json({ ok: true, filename: `workspace-${getWorkspaceContext().code}.raa-bundle`, count: files.length, bytes: totalBytes, metadata: metadata ? { snapshots: metadata.snapshots.length, audit: metadata.audit.length, recipes: metadata.recipes.length } : null, bundle: bundleText });
+    return res.json({ ok: true, filename: `workspace-${getWorkspaceContext().code}.raa-bundle`, count: files.length, bytes: totalBytes, metadata: metadata ? { snapshots: metadata.snapshots.length, audit: metadata.audit.length, recipes: metadata.recipes.length, gitHistory: Boolean(metadata.gitBundle?.content), gitHistorySkipped: metadata.gitBundle?.skipped || false } : null, bundle: bundleText });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to export workspace bundle") });
   }
@@ -11055,7 +11125,7 @@ app.post("/api/files/bundles/preview", async (req, res) => {
   try {
     const bundle = decryptWorkspaceBundle(req.body?.bundle, req.body?.password);
     const files = bundle.files.map((item) => ({ path: item.path, bytes: Number(item.bytes || Buffer.from(item.content || "", "base64").length) }));
-    return res.json({ ok: true, version: bundle.version, workspaceCode: bundle.workspaceCode, createdAt: bundle.createdAt, files, metadata: bundle.metadata ? { snapshots: bundle.metadata.snapshots?.length || 0, audit: bundle.metadata.audit?.length || 0, recipes: bundle.metadata.recipes?.length || 0 } : null });
+    return res.json({ ok: true, version: bundle.version, workspaceCode: bundle.workspaceCode, createdAt: bundle.createdAt, files, metadata: bundle.metadata ? { snapshots: bundle.metadata.snapshots?.length || 0, audit: bundle.metadata.audit?.length || 0, recipes: bundle.metadata.recipes?.length || 0, gitHistory: Boolean(bundle.metadata.gitBundle?.content) } : null });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to preview workspace bundle") });
   }
@@ -11085,7 +11155,21 @@ app.post("/api/files/bundles/restore", async (req, res) => {
     }
     if (restored.length > 0) await commitSandboxSnapshot(`restore workspace bundle (${restored.length} file(s))`, restored);
     const metadata = bundle.metadata && typeof bundle.metadata === "object" ? bundle.metadata : {};
-    const metadataRestored = { recipes: 0, audit: 0, snapshots: 0 };
+    const metadataRestored = { recipes: 0, audit: 0, snapshots: 0, gitHistory: false };
+    if (restoreMetadata.gitHistory === true && metadata.gitBundle?.content) {
+      const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-git-restore-"));
+      const bundlePath = path.join(tempRoot, "workspace.bundle");
+      try {
+        await fsp.writeFile(bundlePath, Buffer.from(metadata.gitBundle.content, "base64"));
+        const verified = await runGit(["bundle", "verify", bundlePath], true);
+        if (verified.code) throw new Error("Git history bundle failed verification");
+        const fetched = await runGit(["fetch", bundlePath, "refs/heads/*:refs/remotes/bundle/*"], true);
+        if (fetched.code) throw new Error(String(fetched.stderr || "Git history import failed"));
+        metadataRestored.gitHistory = true;
+      } finally {
+        await fsp.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    }
     if (restoreMetadata.recipes === true && Array.isArray(metadata.recipes)) {
       for (const source of metadata.recipes.slice(0, 100)) {
         if (!source || typeof source !== "object" || !String(source.prompt || "").trim()) continue;
@@ -11330,6 +11414,7 @@ await ensureSandboxReady();
 await loadAdminSecuritySettings();
 await loadChatJobState();
 await loadAgentRecipeSchedules();
+startGitRecipeTriggerPolling();
 scheduleNightlyWorkspaceBackups();
 queueMicrotask(dispatchChatJobs);
 

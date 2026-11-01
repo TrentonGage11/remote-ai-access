@@ -22,6 +22,7 @@ function addSymbol(symbols, kind, name, line, exported = false) {
 function parseSource(source, extension) {
   const symbols = [];
   const imports = [];
+  const dependencies = [];
   const lines = String(source || "").split(/\r?\n/);
   const addMatches = (regex, kind, exported = false) => {
     lines.forEach((line, index) => {
@@ -37,24 +38,24 @@ function parseSource(source, extension) {
     addMatches(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, "function");
     lines.forEach((line, index) => {
       const match = line.match(/\bimport\s+(?:.+?\s+from\s+)?["']([^"']+)["']/) || line.match(/\brequire\(\s*["']([^"']+)["']\s*\)/);
-      if (match) imports.push({ source: match[1].slice(0, 300), line: index + 1 });
+      if (match) { const item = { source: match[1].slice(0, 300), line: index + 1 }; imports.push(item); dependencies.push(item.source); }
     });
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");
     lines.forEach((line, index) => {
       const match = line.match(/^\s*(?:from\s+([^\s]+)\s+import|import\s+([^\s#]+))/);
-      if (match) imports.push({ source: match[1] || match[2], line: index + 1 });
+      if (match) { const item = { source: match[1] || match[2], line: index + 1 }; imports.push(item); dependencies.push(item.source); }
     });
   } else if ([".go", ".rs", ".java", ".rb", ".php"].includes(extension)) {
     addMatches(/\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/g, "function");
     addMatches(/\b(?:class|struct|trait|interface|module)\s+([A-Za-z_]\w*)/g, "class");
     lines.forEach((line, index) => {
       const match = line.match(/^\s*(?:use|import|require|include)\s*[\("']?([^\)"';\s]+)/);
-      if (match) imports.push({ source: match[1], line: index + 1 });
+      if (match) { const item = { source: match[1], line: index + 1 }; imports.push(item); dependencies.push(item.source); }
     });
   }
-  return { symbols: symbols.slice(0, 500), imports: imports.slice(0, 500) };
+  return { parser: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension) ? "bounded-js-imports" : "bounded-regex", symbols: symbols.slice(0, 500), imports: imports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
 }
 
 async function collectFiles(root, fsOps, extensions, files = [], current = root) {
@@ -100,6 +101,7 @@ export function codeMapSummary(map) {
     fileCount: files.length,
     symbolCount: files.reduce((total, item) => total + (item.symbols?.length || 0), 0),
     importCount: files.reduce((total, item) => total + (item.imports?.length || 0), 0),
+    dependencyCount: files.reduce((total, item) => total + (item.dependencies?.length || 0), 0),
     skippedCount: Number(map?.skippedCount || 0)
   };
 }
@@ -127,6 +129,7 @@ export function selectRelevantCodeMapEntries(map, query, limit = 12) {
     path: file.path,
     symbols: (file.symbols || []).slice(0, 40),
     imports: (file.imports || []).slice(0, 40)
+    , dependencies: (file.dependencies || []).slice(0, 40), parser: file.parser || "bounded-regex"
   }));
 }
 
