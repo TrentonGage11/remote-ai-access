@@ -1034,8 +1034,8 @@ function workspaceCodeAllowedForRequest(req, workspaceCode) {
   if (!code) return false;
   if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(code)) return false;
   if (!oidcWorkspaceOwnershipEnabled || !req?.oidcSubject) return true;
-  const identities = [req.oidcSubject, req.oidcEmail].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
-  return identities.some((identity) => oidcWorkspaceOwners.get(identity)?.has(code));
+  const identity = String(req.oidcSubject).trim().toLowerCase();
+  return Boolean(identity && oidcWorkspaceOwners.get(identity)?.has(code));
 }
 
 function getUploadBypassCode(req) {
@@ -4571,7 +4571,7 @@ async function runDockerShellCommand(commandLine, cwdPath, timeoutMs, options = 
 async function runSingleSafeTerminalCommand(commandName, args, cwdPath, timeoutMs, options = {}) {
   const name = String(commandName || "").trim().toLowerCase();
   const securitySettings = getEffectiveSecuritySettingsSync();
-  if (terminalRuntime === "host" && (authEnabled || apiKeyAuthEnabled || allowedWorkspaceCodes.length > 0 || securitySettings.apiKeyAuthEnabled)) {
+  if (terminalRuntime === "host" && (authEnabled || oidcEnabled || apiKeyAuthEnabled || allowedWorkspaceCodes.length > 0 || securitySettings.apiKeyAuthEnabled)) {
     throw new Error("host terminal runtime is disabled when authentication or workspace allow-listing is enabled; use TERMINAL_RUNTIME=docker");
   }
   if (blockedTerminalCommandsAlways.has(name)) {
@@ -8563,14 +8563,28 @@ const oidcClientSecret = String(process.env.TG11_OIDC_CLIENT_SECRET || "");
 const oidcRedirectUri = String(process.env.TG11_OIDC_REDIRECT_URI || `${configuredAppBaseUrl || "http://127.0.0.1:8787"}/auth/tg11/callback`).trim();
 const oidcSessionSecret = String(process.env.TG11_OIDC_SESSION_SECRET || "");
 const oidcSessionTtlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60 * 1000, Number(process.env.TG11_OIDC_SESSION_TTL_MS || 12 * 60 * 60 * 1000)));
-const oidcWorkspaceOwnershipEnabled = String(process.env.TG11_OIDC_WORKSPACE_OWNERSHIP || "false").trim().toLowerCase() === "true";
+const oidcWorkspaceOwnershipRaw = String(process.env.TG11_OIDC_WORKSPACE_OWNERSHIP || "false").trim().toLowerCase();
+if (!["true", "false"].includes(oidcWorkspaceOwnershipRaw)) {
+  console.error("TG11_OIDC_WORKSPACE_OWNERSHIP must be exactly true or false.");
+  process.exit(1);
+}
+const oidcWorkspaceOwnershipEnabled = oidcWorkspaceOwnershipRaw === "true";
 let oidcWorkspaceOwners = new Map();
 try {
   const rawOwners = JSON.parse(String(process.env.TG11_OIDC_WORKSPACES_JSON || "{}"));
   if (!rawOwners || typeof rawOwners !== "object" || Array.isArray(rawOwners)) throw new Error("must be an object");
-  oidcWorkspaceOwners = new Map(Object.entries(rawOwners).map(([identity, codes]) => [String(identity).trim().toLowerCase(), new Set((Array.isArray(codes) ? codes : [codes]).map((code) => normalizeWorkspaceCode(code)).filter(Boolean))]));
+  oidcWorkspaceOwners = new Map(Object.entries(rawOwners).map(([identity, codes]) => {
+    if (!String(identity).trim() || !Array.isArray(codes) || codes.length === 0) throw new Error("each identity must map to a non-empty array of workspace codes");
+    const normalizedCodes = codes.map((code) => normalizeWorkspaceCode(code));
+    if (normalizedCodes.some((code) => !code)) throw new Error("workspace mappings contain an invalid workspace code");
+    return [String(identity).trim().toLowerCase(), new Set(normalizedCodes)];
+  }));
 } catch (error) {
   console.error(`Invalid TG11_OIDC_WORKSPACES_JSON: ${error.message}`);
+  process.exit(1);
+}
+if (oidcWorkspaceOwnershipEnabled && (!oidcEnabled || oidcWorkspaceOwners.size === 0)) {
+  console.error("TG11 OIDC workspace ownership requires OIDC and a non-empty workspace mapping.");
   process.exit(1);
 }
 const OIDC_STATE_COOKIE = "raa_oidc_state";
@@ -8798,32 +8812,31 @@ if (authEnabled || oidcEnabled) {
   app.use((req, res, next) => {
     const pathname = new URL(req.originalUrl || req.url || "/", appBaseUrl).pathname;
     if (oidcEnabled && (pathname === "/health" || pathname === "/healthz" || hasValidApiKey(req))) return next();
-    const oidc = oidcSession(req);
-    if (hasBasicAuthSession(req) || oidc) {
+    if (hasBasicAuthSession(req)) {
       req.basicAuthAuthenticated = true;
-      req.oidcSubject = oidc?.sub || null;
-      req.oidcEmail = oidc?.email || null;
+      return next();
+    }
+    const header = req.headers.authorization;
+    if (authEnabled && header?.startsWith("Basic ")) {
+      const decoded = Buffer.from(header.slice(6).trim(), "base64").toString("utf8");
+      const sepIndex = decoded.indexOf(":");
+      const user = sepIndex >= 0 ? decoded.slice(0, sepIndex) : "";
+      const pass = sepIndex >= 0 ? decoded.slice(sepIndex + 1) : "";
+      if (basicAuthCredentialsMatch(user, pass)) {
+        req.basicAuthAuthenticated = true;
+        return next();
+      }
+      return res.status(401).send("Invalid credentials.");
+    }
+    const oidc = oidcSession(req);
+    if (oidc) {
+      req.oidcAuthenticated = true;
+      req.oidcSubject = oidc.sub;
       return next();
     }
     if (!authEnabled) return res.status(401).send("Authentication required. Sign in with TG11 at /auth/tg11/login.");
-    const header = req.headers.authorization;
-    if (!header?.startsWith("Basic ")) {
-      res.set("WWW-Authenticate", "Basic realm=Remote AI Access");
-      return res.status(401).send("Authentication required.");
-    }
-
-    const encoded = header.slice(6).trim();
-    const decoded = Buffer.from(encoded, "base64").toString("utf8");
-    const sepIndex = decoded.indexOf(":");
-    const user = sepIndex >= 0 ? decoded.slice(0, sepIndex) : "";
-    const pass = sepIndex >= 0 ? decoded.slice(sepIndex + 1) : "";
-
-    if (!basicAuthCredentialsMatch(user, pass)) {
-      return res.status(401).send("Invalid credentials.");
-    }
-
-    req.basicAuthAuthenticated = true;
-    next();
+    res.set("WWW-Authenticate", "Basic realm=Remote AI Access");
+    return res.status(401).send("Authentication required.");
   });
 }
 
@@ -9368,7 +9381,10 @@ function writeGitHttpBackendOutput(res, output) {
 async function handleGitHttp(req, res, next) {
   try {
     const workspaceCode = normalizeWorkspaceCode(req.params.workspace);
-    if (!workspaceCode || (requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(workspaceCode)) {
+    if (!workspaceCode || !workspaceCodeAllowedForRequest(req, workspaceCode)) {
+      return res.status(404).send("Repository not found.");
+    }
+    if (oidcWorkspaceOwnershipEnabled && !req.basicAuthAuthenticated && !req.oidcAuthenticated) {
       return res.status(404).send("Repository not found.");
     }
     if (!requireGitHttpAuth(req, res)) {
@@ -9920,7 +9936,7 @@ app.delete("/api/chat/subagents/:subagentId", async (req, res) => {
 
 app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
   const requestOrigin = String(req.headers.origin || "").trim();
-  if (!requestOrigin || (authEnabled && !req.basicAuthAuthenticated)) {
+  if (!requestOrigin || !req.basicAuthAuthenticated) {
     return res.status(403).json({ error: "coding subagent approval requires an authenticated browser session" });
   }
   const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
@@ -9952,7 +9968,7 @@ app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
 app.post("/api/chat/subagents/:subagentId/tdd-approve", async (req, res) => {
   try {
     const requestOrigin = String(req.headers.origin || "").trim();
-    if (!requestOrigin || (authEnabled && !req.basicAuthAuthenticated)) {
+    if (!requestOrigin || !req.basicAuthAuthenticated) {
       return res.status(403).json({ error: "TDD approval requires an authenticated browser session" });
     }
     const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
@@ -10355,7 +10371,7 @@ app.get("/api/operations/tool-containers", async (_req, res) => {
 
 app.delete("/api/operations/tool-containers", async (req, res) => {
   const requestOrigin = String(req.headers.origin || "").trim();
-  if (!requestOrigin || (authEnabled && !req.basicAuthAuthenticated)) {
+  if (!requestOrigin || !req.basicAuthAuthenticated) {
     return res.status(403).json({ error: "managed container cleanup requires an authenticated browser session" });
   }
   if (String(req.body?.confirmation || "") !== MANAGED_TOOL_CONTAINER_CONFIRMATION) {
