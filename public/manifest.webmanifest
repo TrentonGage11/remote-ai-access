@@ -6,5 +6,5 @@
   "background_color": "#071511",
   "theme_color": "#0d2b20",
   "description": "Private multi-provider AI workspace",
-  "icons": []
+  "icons": [{"src":"/icon.svg","sizes":"192x192","type":"image/svg+xml","purpose":"any maskable"}]
 }

@@ -10,7 +10,9 @@ export function normalizeGitChangeTrigger(input) {
     enabled: raw.enabled === true,
     branch: String(raw.branch || "").trim().slice(0, 120),
     paths,
-    debounceMinutes: Math.max(0, Math.min(1440, Number(raw.debounceMinutes || 5)))
+    debounceMinutes: Number.isFinite(Number(raw.debounceMinutes))
+      ? Math.max(0, Math.min(1440, Number(raw.debounceMinutes)))
+      : 5
   };
 }
 

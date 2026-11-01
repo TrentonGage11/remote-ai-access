@@ -661,8 +661,12 @@ function normalizeSandboxRelativePath(inputPath) {
   if (cleaned.includes("\0")) {
     throw new Error("path contains invalid characters");
   }
+  if (/^[A-Za-z]:\//.test(cleaned)) throw new Error("absolute paths are not allowed");
 
-  return cleaned;
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.includes("..")) throw new Error("path escapes sandbox");
+  if (parts.some((part) => part.toLowerCase() === ".git")) throw new Error("Git metadata paths are not writable");
+  return parts.join("/");
 }
 
 function normalizeWorkspaceCode(value) {
@@ -1190,6 +1194,16 @@ function resolveSandboxPath(inputPath = "") {
   return { rel, absolute };
 }
 
+async function assertNoSymlinkAncestors(absolute) {
+  const root = getSandboxRoot();
+  let current = path.dirname(absolute);
+  while (current !== root && current.startsWith(`${root}${path.sep}`)) {
+    const stat = await fsp.lstat(current).catch(() => null);
+    if (stat?.isSymbolicLink()) throw new Error("path traverses a symbolic link");
+    current = path.dirname(current);
+  }
+}
+
 const fileShareMimeTypes = new Map([
   [".apng", "image/apng"], [".avif", "image/avif"], [".bmp", "image/bmp"], [".cur", "image/x-icon"],
   [".gif", "image/gif"], [".heic", "image/heic"], [".heif", "image/heif"], [".ico", "image/x-icon"],
@@ -1483,13 +1497,13 @@ function enqueueWorkspaceGitOperation(operation) {
 
 async function runGitCommand(sandboxRoot, args, allowFail = false) {
   try {
-    return await execFileAsync("git", args, { cwd: sandboxRoot });
+    return await execFileAsync("git", args, { cwd: sandboxRoot, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
   } catch (error) {
     if (allowFail) {
       return {
         stdout: String(error?.stdout || ""),
         stderr: String(error?.stderr || ""),
-        code: Number(error?.code || 1)
+        code: Number.isFinite(Number(error?.code)) ? Number(error.code) : 1
       };
     }
     throw error;
@@ -1527,13 +1541,13 @@ async function getGitChangeCenterStatus() {
 
 async function runGitInRepo(repoRoot, args, allowFail = false) {
   try {
-    return await execFileAsync("git", args, { cwd: repoRoot });
+    return await execFileAsync("git", args, { cwd: repoRoot, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
   } catch (error) {
     if (allowFail) {
       return {
         stdout: String(error?.stdout || ""),
         stderr: String(error?.stderr || ""),
-        code: Number(error?.code || 1)
+        code: Number.isFinite(Number(error?.code)) ? Number(error.code) : 1
       };
     }
     throw error;
@@ -2518,8 +2532,9 @@ async function workspaceGitFingerprint(workspaceCode) {
   const context = workspaceContextForCode(workspaceCode);
   return workspaceContextStore.run(context, async () => {
     const branch = String((await runGit(["branch", "--show-current"], true)).stdout || "").trim();
-    const status = String((await runGit(["status", "--porcelain=v1", "--untracked-files=all"], true)).stdout || "");
-    return { branch, status, fingerprint: createHash("sha256").update(`${branch}\0${status}`).digest("hex") };
+    const head = String((await runGit(["rev-parse", "HEAD"], true)).stdout || "").trim();
+    const status = String((await runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"], true)).stdout || "");
+    return { branch, head, status, fingerprint: createHash("sha256").update(`${branch}\0${head}\0${status}`).digest("hex") };
   });
 }
 
@@ -2527,7 +2542,7 @@ function gitChangeMatches(schedule, snapshot) {
   const trigger = normalizeGitChangeTrigger(schedule?.gitChange);
   if (!trigger.enabled || (trigger.branch && trigger.branch !== snapshot.branch)) return false;
   if (!trigger.paths.length) return true;
-  const changedPaths = snapshot.status.split(/\r?\n/).map((line) => line.slice(3).trim().replace(/^"|"$/g, "")).filter(Boolean);
+  const changedPaths = parseGitStatusPorcelain(`## ${snapshot.branch}\0${snapshot.status}`).files.flatMap((item) => [item.path, item.originalPath]).filter(Boolean);
   return changedPaths.some((changed) => trigger.paths.some((pattern) => {
     const prefix = pattern.replace(/\*+$/, "");
     return changed === pattern || (prefix && changed.startsWith(`${prefix}/`));
@@ -2548,6 +2563,9 @@ async function pollGitRecipeTriggers() {
       if (!gitChangeMatches(schedule, snapshot)) continue;
       schedule.lastGitChangeAt = new Date(now).toISOString();
       await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
+      const refreshed = await workspaceGitFingerprint(schedule.workspaceCode);
+      schedule.gitChangeFingerprint = refreshed.fingerprint;
+      await saveAgentRecipeSchedules();
     } catch (error) {
       console.error(`Git recipe trigger failed for ${schedule.id}:`, error?.message || error);
     }
@@ -2666,7 +2684,9 @@ async function loadAgentRecipeSchedules() {
     for (const item of Array.isArray(parsed?.schedules) ? parsed.schedules : []) {
       if (!item?.id || !item?.workspaceCode || !item?.prompt) continue;
       const schedule = { ...item, gitChange: normalizeGitChangeTrigger(item.gitChange), timer: null };
-      if (schedule.enabled && (!schedule.nextRunAt || Date.parse(schedule.nextRunAt) <= Date.now())) {
+      if (schedule.gitChange?.enabled) {
+        schedule.nextRunAt = null;
+      } else if (schedule.enabled && (!schedule.nextRunAt || Date.parse(schedule.nextRunAt) <= Date.now())) {
         schedule.nextRunAt = new Date(Date.now() + 1000).toISOString();
       }
       agentRecipeScheduleStore.set(schedule.id, schedule);
@@ -5136,12 +5156,17 @@ const WORKSPACE_BUNDLE_MAX_BYTES = 25 * 1024 * 1024;
 async function collectWorkspaceBundleFiles(paths = []) {
   const requested = Array.isArray(paths) && paths.length > 0 ? paths : [""];
   const files = [];
+  let totalBytes = 0;
   async function visit(relativePath) {
     if (files.length >= WORKSPACE_BUNDLE_MAX_FILES) return;
     const { absolute, rel } = resolveSandboxPath(relativePath);
-    const stat = await fsp.stat(absolute);
+    await assertNoSymlinkAncestors(absolute);
+    const stat = await fsp.lstat(absolute);
+    if (stat.isSymbolicLink()) throw new Error(`symbolic links are not allowed in bundles: ${rel}`);
     if (stat.isFile()) {
       if (stat.size > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error(`bundle file is too large: ${rel}`);
+      if (totalBytes + stat.size > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error(`bundle exceeds ${WORKSPACE_BUNDLE_MAX_BYTES} bytes`);
+      totalBytes += stat.size;
       files.push({ path: rel, content: await fsp.readFile(absolute) });
       return;
     }
@@ -5154,8 +5179,6 @@ async function collectWorkspaceBundleFiles(paths = []) {
     }
   }
   for (const item of requested) await visit(String(item || ""));
-  const totalBytes = files.reduce((total, item) => total + item.content.length, 0);
-  if (totalBytes > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error(`bundle exceeds ${WORKSPACE_BUNDLE_MAX_BYTES} bytes`);
   return { files, totalBytes };
 }
 
@@ -7030,7 +7053,7 @@ async function spawnResearchSubagent(req, args) {
     try {
       const codeMapKey = `${workspaceCode}:.`;
       let map = codeMapCache.get(codeMapKey);
-      if (!map) {
+      if (!map || Date.now() - Date.parse(map.generatedAt || 0) > 60_000) {
         map = await buildCodeMap(getWorkspaceContext().sandboxRoot);
         codeMapCache.set(codeMapKey, map);
       }
@@ -9346,6 +9369,7 @@ app.post("/api/chat/recipe-schedules", async (req, res) => {
     if (!name || !prompt) return res.status(400).json({ error: "name and prompt are required" });
     const providerModel = resolveScheduledProviderModel(req.body?.provider, req.body?.model);
     const timing = normalizeAgentRecipeSchedule(req.body, Date.now());
+    if (timing.gitChange?.enabled) timing.nextRunAt = null;
     const id = `recipe-schedule-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const schedule = {
       id,
@@ -9380,11 +9404,13 @@ app.patch("/api/chat/recipe-schedules/:scheduleId", async (req, res) => {
   const schedule = agentRecipeScheduleStore.get(String(req.params.scheduleId || ""));
   if (!schedule) return res.status(404).json({ error: "schedule not found" });
   if (schedule.workspaceCode !== getWorkspaceContext().code) return res.status(403).json({ error: "schedule belongs to a different workspace" });
-  schedule.enabled = req.body?.enabled !== false;
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, "enabled")) schedule.enabled = req.body.enabled === true;
   if (req.body?.gitChange !== undefined) {
     schedule.gitChange = normalizeGitChangeTrigger(req.body.gitChange);
     schedule.gitChangeFingerprint = null;
     schedule.lastGitChangeAt = null;
+    if (schedule.gitChange.enabled) schedule.nextRunAt = null;
+    else if (schedule.kind !== "once" || schedule.runAt) schedule.nextRunAt = calculateNextRunAt(schedule, Date.now());
   }
   if (schedule.enabled && !schedule.nextRunAt) schedule.nextRunAt = calculateNextRunAt(schedule, Date.now());
   await saveAgentRecipeSchedules();
@@ -11140,13 +11166,27 @@ app.post("/api/files/bundles/restore", async (req, res) => {
       : {};
     const conflict = String(req.body?.conflict || "skip").trim().toLowerCase();
     if (!["skip", "overwrite", "fail"].includes(conflict)) throw new Error("conflict must be skip, overwrite, or fail");
+    let selectedBytes = 0;
+    for (const item of bundle.files) {
+      const rel = normalizeSandboxRelativePath(item.path);
+      if (!selected.has(rel)) continue;
+      if (typeof item.content !== "string") throw new Error(`invalid bundle content for ${rel}`);
+      selectedBytes += Buffer.byteLength(item.content, "base64");
+      if (selectedBytes > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error("selected restore exceeds bundle size limit");
+      const { absolute } = resolveSandboxPath(rel);
+      await assertNoSymlinkAncestors(absolute);
+    }
+    if (selected.size > 0) await createManualSnapshot("pre-bundle-restore");
     const restored = [];
     const skipped = [];
     for (const item of bundle.files) {
       const rel = normalizeSandboxRelativePath(item.path);
       if (!selected.has(rel)) continue;
       const { absolute } = resolveSandboxPath(rel);
-      const exists = await fsp.stat(absolute).then(() => true).catch(() => false);
+      await assertNoSymlinkAncestors(absolute);
+      const existing = await fsp.lstat(absolute).catch(() => null);
+      if (existing?.isSymbolicLink()) throw new Error(`restore target is a symbolic link: ${rel}`);
+      const exists = Boolean(existing);
       if (exists && conflict === "skip") { skipped.push(rel); continue; }
       if (exists && conflict === "fail") throw new Error(`restore conflict at ${rel}`);
       await fsp.mkdir(path.dirname(absolute), { recursive: true });
@@ -11176,11 +11216,17 @@ app.post("/api/files/bundles/restore", async (req, res) => {
         const normalized = normalizeAgentRecipeSchedule(source);
         const id = `bundle-import-${randomBytes(8).toString("hex")}`;
         const schedule = {
-          ...source,
+          name: String(source.name || "Imported recipe").trim().slice(0, 80),
+          prompt: String(source.prompt || "").trim().slice(0, chatMessageMaxChars),
+          provider: String(source.provider || defaultProvider).trim().toLowerCase(),
+          model: String(source.model || "").trim(),
+          priority: normalizeChatJobPriority(source.priority),
+          toolProfile: normalizeAgentToolProfile(source.toolProfile),
+          autoCheckpoint: Boolean(source.autoCheckpoint),
           ...normalized,
           id,
           workspaceCode: getWorkspaceContext().code,
-          name: `${String(source.name || "Imported recipe").trim()} (imported)`,
+          name: `${String(source.name || "Imported recipe").trim().slice(0, 70)} (imported)`,
           enabled: false,
           nextRunAt: null,
           lastJobId: null,
@@ -11299,12 +11345,13 @@ app.get("/api/files/code-map", async (req, res) => {
     if (!stat.isDirectory()) return res.status(400).json({ error: "code-map path must be a directory" });
     const cacheKey = `${getWorkspaceContext().code}:${rel || "."}`;
     let map = refresh ? null : codeMapCache.get(cacheKey);
-    if (!map) {
+    if (!map || Date.now() - Date.parse(map.generatedAt || 0) > 60_000) {
       map = await buildCodeMap(absolute);
       codeMapCache.set(cacheKey, map);
     }
     await appendAuditLog(req, "code-map", { path: rel, refreshed: refresh, ...codeMapSummary(map) });
-    return res.json({ ok: true, path: rel, cached: !refresh && codeMapCache.has(cacheKey), ...map, summary: codeMapSummary(map) });
+    const { root: _root, ...publicMap } = map;
+    return res.json({ ok: true, path: rel, cached: !refresh && Boolean(codeMapCache.get(cacheKey) === map), ...publicMap, summary: codeMapSummary(map) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to build code map") });
   }

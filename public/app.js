@@ -203,6 +203,8 @@ let lastNotificationShownAt = 0;
 const recentlyShownNotificationKeys = new Map();
 const notificationRuleLastRunAt = new Map();
 let activeChatJob = null;
+let sendInFlight = false;
+let activeWorkspaceCode = "default";
 let currentTraceId = "";
 let failedRetryTarget = { chatId: "", messageId: "" };
 let contextScope = "chat";
@@ -531,6 +533,7 @@ async function loadWorkspaceInfo() {
     }
 
     const code = normalizeWorkspaceCode(data?.workspaceCode) || "default";
+    activeWorkspaceCode = code;
     workspaceBadgeEl.textContent = `Workspace: ${code}`;
     if (workspaceCodeInputEl && !workspaceCodeInputEl.value) {
       workspaceCodeInputEl.value = code;
@@ -563,6 +566,7 @@ async function switchWorkspace() {
       throw new Error(data.error || "Failed to switch workspace");
     }
 
+    activeWorkspaceCode = code;
     const url = new URL(window.location.href);
     url.searchParams.delete("access_code");
     window.location.replace(url.toString());
@@ -742,8 +746,7 @@ function saveState() {
 }
 
 function offlineDraftKey() {
-  const code = String(workspaceCodeInputEl?.value || "default").trim().toLowerCase() || "default";
-  return `${OFFLINE_DRAFT_KEY_PREFIX}${code}`;
+  return `${OFFLINE_DRAFT_KEY_PREFIX}${activeWorkspaceCode}`;
 }
 
 function saveOfflineDraft() {
@@ -4002,6 +4005,11 @@ async function loadModelCatalog() {
 }
 
 async function sendPrompt() {
+  if (sendInFlight || !navigator.onLine) {
+    saveOfflineDraft();
+    if (statusEl) statusEl.textContent = navigator.onLine ? "A request is already in progress." : "Offline: your draft is saved locally; reconnect to send.";
+    return;
+  }
   const chat = getActiveChat();
   const chatId = chat.id;
   const text = promptEl.value.trim();
@@ -4027,6 +4035,7 @@ async function sendPrompt() {
   storageRemove(offlineDraftKey());
   clearFailedRetryTarget();
 
+  sendInFlight = true;
   sendBtnEl.disabled = true;
   const activeChat = getChatById(chatId) || getActiveChat();
   statusEl.textContent = `Thinking with ${activeChat.provider}:${activeChat.model}...`;
@@ -4044,7 +4053,8 @@ async function sendPrompt() {
     updateTracePanel(currentTraceId, "error");
     statusEl.textContent = `Error: ${error.message}`;
   } finally {
-    sendBtnEl.disabled = false;
+    sendInFlight = false;
+    sendBtnEl.disabled = !navigator.onLine;
   }
 }
 
@@ -4625,7 +4635,7 @@ promptEl.addEventListener("keydown", (event) => {
 promptEl.addEventListener("input", saveOfflineDraft);
 function updateOfflineControls() {
   if (!sendBtnEl) return;
-  sendBtnEl.disabled = !navigator.onLine;
+  sendBtnEl.disabled = !navigator.onLine || sendInFlight;
   if (!navigator.onLine && statusEl) statusEl.textContent = "Offline: your draft is saved locally; reconnect to send.";
 }
 addEventListener("online", updateOfflineControls);
