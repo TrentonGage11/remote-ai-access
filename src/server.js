@@ -2597,7 +2597,7 @@ function recordScheduledJobMutation(req, callName, args = {}) {
   if (!Array.isArray(job.gitTouchedPaths)) job.gitTouchedPaths = [];
   const add = (value) => {
     const raw = String(value || "").trim().replaceAll("\\", "/");
-    const normalized = raw ? path.posix.normalize(raw).replace(/^\.\//, "").replace(/^\/+/, "") : "";
+    const normalized = raw ? path.posix.normalize(raw).replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/+$/, "") : "";
     if (normalized && !job.gitTouchedPaths.includes(normalized)) job.gitTouchedPaths.push(normalized);
   };
   const name = String(callName || "");
@@ -2606,11 +2606,15 @@ function recordScheduledJobMutation(req, callName, args = {}) {
     if (args.path) add(args.path);
     else job.gitTouchAll = true;
   }
-  if (name === "process_image") { add(args.path); add(args.outputPath); }
+  if (name === "process_image") { add(args.path); add(args.outputPath || (args.path ? `${args.path}.out` : "")); }
   if (name === "rename_file") { add(args.fromPath); add(args.toPath); }
   if (name === "zip_unzip") { add(args.sourcePath); add(args.archivePath); add(args.targetPath); }
   if (name === "generate_image") add(args.outputPath);
+  if (name === "search_replace" && (!args.path || [".", "./"].includes(String(args.path).trim()))) job.gitTouchAll = true;
   if (["run_terminal", "run_build", "run_tests", "git_ops", "export_import_workspace", "manage_snapshots", "diff_merge", "deploy_application"].includes(name)) job.gitTouchAll = true;
+  if (name === "manage_permissions") { add(args.path); }
+  if (name === "zip_unzip" && String(args.action || "").toLowerCase() === "unzip" && !args.targetPath) job.gitTouchAll = true;
+  for (const value of [args.path, args.targetPath]) if ([".", "./"].includes(String(value || "").trim())) job.gitTouchAll = true;
 }
 
 async function workspaceGitFingerprint(workspaceCode) {
@@ -7580,6 +7584,7 @@ async function executeAgentTool(req, callName, args) {
           : (() => {
               throw new Error("action must be zip or unzip");
             })();
+      recordScheduledJobMutation(req, callName, { ...args, targetPath: result?.targetPath || args?.targetPath });
       await appendAuditLog(req, "agent-tool", { name: callName, action, result });
       return result;
     }
@@ -7635,11 +7640,13 @@ async function executeAgentTool(req, callName, args) {
     }
     case "process_image": {
       const result = await processImageFile(args || {});
+      recordScheduledJobMutation(req, callName, { path: result.inputPath, outputPath: result.outputPath });
       await appendAuditLog(req, "agent-tool", { name: callName, inputPath: result.inputPath, outputPath: result.outputPath });
       return result;
     }
     case "search_replace": {
       const result = await searchReplaceInFiles(args || {});
+      recordScheduledJobMutation(req, callName, { path: result.path || args?.path });
       await appendAuditLog(req, "agent-tool", { name: callName, path: result.path, filesChanged: result.filesChanged, replacementCount: result.replacementCount });
       return result;
     }
