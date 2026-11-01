@@ -48,7 +48,8 @@ export function parseAndVerifyIdToken(token, { issuer, audience, nonce, jwks, no
     throw new Error("OIDC ID token issuer or audience is invalid");
   }
   if (claims.nonce !== nonce) throw new Error("OIDC ID token nonce is invalid");
-  if (Number(claims.exp) <= Math.floor(nowMs / 1000) || Number(claims.iat) > Math.floor(nowMs / 1000) + 120) {
+  const nowSeconds = Math.floor(nowMs / 1000);
+  if (!Number.isFinite(Number(claims.exp)) || !Number.isFinite(Number(claims.iat)) || Number(claims.exp) <= nowSeconds || Number(claims.iat) > nowSeconds + 120 || (claims.nbf !== undefined && (!Number.isFinite(Number(claims.nbf)) || Number(claims.nbf) > nowSeconds + 120))) {
     throw new Error("OIDC ID token lifetime is invalid");
   }
   const key = (jwks?.keys || []).find((item) => item.kid === header.kid && item.kty === "RSA" && item.n && item.e);
@@ -57,13 +58,13 @@ export function parseAndVerifyIdToken(token, { issuer, audience, nonce, jwks, no
   const signature = Buffer.from(encodedSignature, "base64url");
   const publicKey = { key: { kty: "RSA", n: key.n, e: key.e }, format: "jwk" };
   if (!verifySignature("RSA-SHA256", signed, publicKey, signature)) throw new Error("OIDC ID token signature is invalid");
-  if (!claims.sub) throw new Error("OIDC ID token subject is missing");
+  if (typeof claims.sub !== "string" || claims.sub.length < 1 || claims.sub.length > 256) throw new Error("OIDC ID token subject is invalid");
   return claims;
 }
 
 export function createOidcSession({ subject, email = "", secret, ttlMs = 12 * 60 * 60 * 1000, nowMs = Date.now() } = {}) {
   if (!subject || !secret) throw new Error("OIDC session configuration is incomplete");
-  const payload = base64url(JSON.stringify({ sub: String(subject), email: String(email || ""), exp: nowMs + Math.max(60_000, Number(ttlMs) || 0) }));
+  const payload = base64url(JSON.stringify({ jti: base64url(randomBytes(24)), sub: String(subject), email: String(email || ""), exp: nowMs + Math.max(60_000, Number(ttlMs) || 0) }));
   return `${payload}.${createHmac("sha256", String(secret)).update(payload).digest("base64url")}`;
 }
 

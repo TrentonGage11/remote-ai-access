@@ -8552,12 +8552,13 @@ const oidcIssuer = String(process.env.TG11_OIDC_ISSUER || "https://accounts.tg11
 const oidcClientId = String(process.env.TG11_OIDC_CLIENT_ID || "").trim();
 const oidcClientSecret = String(process.env.TG11_OIDC_CLIENT_SECRET || "");
 const oidcRedirectUri = String(process.env.TG11_OIDC_REDIRECT_URI || `${configuredAppBaseUrl || "http://127.0.0.1:8787"}/auth/tg11/callback`).trim();
-const oidcSessionSecret = String(process.env.TG11_OIDC_SESSION_SECRET || basicAuthSessionSecret);
+const oidcSessionSecret = String(process.env.TG11_OIDC_SESSION_SECRET || "");
 const oidcSessionTtlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60 * 1000, Number(process.env.TG11_OIDC_SESSION_TTL_MS || 12 * 60 * 60 * 1000)));
 const OIDC_STATE_COOKIE = "raa_oidc_state";
 const OIDC_VERIFIER_COOKIE = "raa_oidc_verifier";
 const OIDC_SESSION_COOKIE = "raa_oidc_session";
 let oidcDiscoveryPromise = null;
+const revokedOidcSessions = new Map();
 if (oidcEnabled && (!oidcClientId || !process.env.TG11_OIDC_SESSION_SECRET)) {
   console.error("TG11 OIDC requires TG11_OIDC_CLIENT_ID and TG11_OIDC_SESSION_SECRET.");
   process.exit(1);
@@ -8591,13 +8592,24 @@ function oidcCookieOptions(req, maxAge = 10 * 60 * 1000) {
 }
 
 function oidcSession(req) {
-  return verifyOidcSession(parseCookieHeader(req.headers.cookie || "")[OIDC_SESSION_COOKIE], { secret: oidcSessionSecret, nowMs: Date.now() });
+  if (!oidcEnabled) return null;
+  const session = verifyOidcSession(parseCookieHeader(req.headers.cookie || "")[OIDC_SESSION_COOKIE], { secret: oidcSessionSecret, nowMs: Date.now() });
+  if (!session) return null;
+  const revokedUntil = revokedOidcSessions.get(session.jti);
+  if (revokedUntil && revokedUntil > Date.now()) return null;
+  if (revokedUntil) revokedOidcSessions.delete(session.jti);
+  return session;
 }
 
 async function oidcDiscovery() {
   if (!oidcDiscoveryPromise) {
     oidcDiscoveryPromise = fetch(`${oidcIssuer}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(10_000) })
-      .then(async (response) => { if (!response.ok) throw new Error(`OIDC discovery failed (${response.status})`); return response.json(); })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`OIDC discovery failed (${response.status})`);
+        const document = await response.json();
+        if (document.issuer !== oidcIssuer || !/^https:\/\//i.test(String(document.authorization_endpoint || "")) || !/^https:\/\//i.test(String(document.token_endpoint || "")) || !/^https:\/\//i.test(String(document.jwks_uri || ""))) throw new Error("OIDC discovery document is not trusted");
+        return document;
+      })
       .catch((error) => { oidcDiscoveryPromise = null; throw error; });
   }
   return oidcDiscoveryPromise;
@@ -8691,6 +8703,9 @@ app.post("/basic-auth/logout", (req, res) => {
     for (const [fingerprint, expiresAt] of revokedBasicAuthSessions) if (expiresAt <= Date.now()) revokedBasicAuthSessions.delete(fingerprint);
   }
   res.clearCookie(BASIC_AUTH_SESSION_COOKIE, { ...basicAuthCookieOptions(req), maxAge: undefined });
+  const oidc = oidcSession(req);
+  if (oidc?.jti) revokedOidcSessions.set(oidc.jti, Date.now() + oidcSessionTtlMs);
+  res.clearCookie(OIDC_SESSION_COOKIE, oidcCookieOptions(req));
   return res.redirect(303, "/basic-auth");
 });
 
@@ -8723,7 +8738,12 @@ app.get("/auth/tg11/callback", async (req, res) => {
   const cookies = parseCookieHeader(req.headers.cookie || "");
   const state = verifyOidcState(cookies[OIDC_STATE_COOKIE], { secret: oidcSessionSecret });
   const verifier = String(cookies[OIDC_VERIFIER_COOKIE] || "");
-  if (!state || !verifier || !req.query?.code) return res.status(400).send("Invalid or expired TG11 sign-in request.");
+  const returnedState = String(req.query?.state || "");
+  const expectedState = String(cookies[OIDC_STATE_COOKIE] || "");
+  const returnedStateBytes = Buffer.from(returnedState);
+  const expectedStateBytes = Buffer.from(expectedState);
+  const stateMatches = returnedStateBytes.length > 0 && returnedStateBytes.length === expectedStateBytes.length && timingSafeEqual(returnedStateBytes, expectedStateBytes);
+  if (!state || !stateMatches || !verifier || !req.query?.code) return res.status(400).send("Invalid or expired TG11 sign-in request.");
   if (req.query?.error) return res.status(401).send("TG11 sign-in was not completed.");
   try {
     const discovery = await oidcDiscovery();
@@ -8749,12 +8769,16 @@ app.get("/auth/tg11/callback", async (req, res) => {
 });
 
 app.post("/auth/tg11/logout", (req, res) => {
+  const oidc = oidcSession(req);
+  if (oidc?.jti) revokedOidcSessions.set(oidc.jti, Date.now() + oidcSessionTtlMs);
   res.clearCookie(OIDC_SESSION_COOKIE, oidcCookieOptions(req));
   return res.redirect(303, "/basic-auth");
 });
 
 if (authEnabled || oidcEnabled) {
   app.use((req, res, next) => {
+    const pathname = new URL(req.originalUrl || req.url || "/", appBaseUrl).pathname;
+    if (oidcEnabled && (pathname === "/health" || pathname === "/healthz" || hasValidApiKey(req))) return next();
     const oidc = oidcSession(req);
     if (hasBasicAuthSession(req) || oidc) {
       req.basicAuthAuthenticated = true;
