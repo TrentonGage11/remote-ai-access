@@ -229,12 +229,12 @@ const workspaceContextStore = new AsyncLocalStorage();
 const workspaceReadyPromises = new Map();
 const workspaceBranchState = new Map();
 const workspaceGitQueues = new Map();
-const terminalRuntime = String(process.env.TERMINAL_RUNTIME || "host").trim().toLowerCase() === "docker" ? "docker" : "host";
+const terminalRuntime = String(process.env.TERMINAL_RUNTIME || "docker").trim().toLowerCase() === "docker" ? "docker" : "host";
 const terminalDockerImage = String(process.env.TERMINAL_DOCKER_IMAGE || "node:20-bookworm").trim() || "node:20-bookworm";
 const terminalDockerMemory = String(process.env.TERMINAL_DOCKER_MEMORY || "1g").trim() || "1g";
 const terminalDockerCpus = String(process.env.TERMINAL_DOCKER_CPUS || "1.0").trim() || "1.0";
 const terminalDockerPidsLimit = Math.max(64, Math.min(2048, Number(process.env.TERMINAL_DOCKER_PIDS_LIMIT || 256)));
-const terminalDockerNetwork = String(process.env.TERMINAL_DOCKER_NETWORK || "bridge").trim() || "bridge";
+const terminalDockerNetwork = String(process.env.TERMINAL_DOCKER_NETWORK || "none").trim() || "none";
 const terminalDockerShellCommandLines = String(process.env.TERMINAL_DOCKER_SHELL_COMMAND_LINES || "true").trim().toLowerCase() !== "false";
 const defaultTerminalDockerAllowedImages = [
   terminalDockerImage,
@@ -1500,7 +1500,22 @@ function enqueueWorkspaceGitOperation(operation) {
 
 async function runGitCommand(sandboxRoot, args, allowFail = false) {
   try {
-    return await execFileAsync("git", args, { cwd: sandboxRoot, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
+    const gitArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "--no-optional-locks", ...args];
+    const isolatedHome = path.join(sandboxRoot, ".home");
+    return await execFileAsync("git", gitArgs, {
+      cwd: sandboxRoot,
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+      env: {
+        PATH: process.env.PATH || "/usr/bin:/bin",
+        HOME: isolatedHome,
+        LANG: process.env.LANG || "C.UTF-8",
+        LC_ALL: process.env.LC_ALL || "C.UTF-8",
+        TMPDIR: path.join(sandboxRoot, ".cache"),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null"
+      }
+    });
   } catch (error) {
     if (allowFail) {
       return {
@@ -2573,7 +2588,9 @@ function globPathMatches(patternValue, pathValue) {
         break;
       }
       while (si < segment.length && segment[si] === "*") si += 1;
-      result = si === segment.length && match(pi + 1, ti + 1);
+      const segmentConsumed = tii === targetParts[ti].length;
+      const directoryPrefix = pi === patternParts.length - 1 && !segment.includes("*") && segmentConsumed;
+      result = si === segment.length && (segmentConsumed || directoryPrefix) && match(pi + 1, ti + 1);
     }
     memo.set(key, result);
     return result;
@@ -2654,14 +2671,9 @@ async function finishScheduledAgentRecipeJob(job) {
   if (!schedule) return;
   schedule.lastJobStatus = job.status;
   schedule.lastCompletedAt = new Date().toISOString();
-  if (schedule.gitChange?.enabled && schedule.gitPendingFingerprint) {
+  if (schedule.gitChange?.enabled) {
     const snapshot = await workspaceGitFingerprint(schedule.workspaceCode).catch(() => null);
-    if (snapshot && snapshot.fingerprint === schedule.gitPendingFingerprint) {
-      schedule.gitChangeFingerprint = snapshot.fingerprint;
-      schedule.gitHead = snapshot.head;
-      schedule.gitPendingFingerprint = null;
-      schedule.gitPendingSince = null;
-    } else if (snapshot) {
+    if (snapshot) {
       schedule.gitChangeFingerprint = snapshot.fingerprint;
       schedule.gitHead = snapshot.head;
       schedule.gitPendingFingerprint = null;
@@ -4295,7 +4307,12 @@ async function runWorkspaceCommandInDocker(commandName, commandArgs, cwdRel, tim
     "--cpus", terminalDockerCpus,
     "--pids-limit", String(terminalDockerPidsLimit),
     "--security-opt", "no-new-privileges",
+    "--cap-drop", "ALL",
+    "--read-only",
+    "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
     "-v", `${sandboxRoot}:/workspace`,
+    "-v", `${path.join(sandboxRoot, ".git")}:/workspace/.git:ro`,
+    "--user", `${typeof process.getuid === "function" ? process.getuid() : 1000}:${typeof process.getgid === "function" ? process.getgid() : 1000}`,
     "-w", inContainerCwd
   ];
 
@@ -8587,7 +8604,12 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api", (req, res, next) => {
-  const workspaceCode = resolveRequestedWorkspaceCode(req);
+  let workspaceCode = resolveRequestedWorkspaceCode(req);
+  const pathname = new URL(req.originalUrl || req.url || "/", appBaseUrl).pathname;
+  if (!workspaceCode && req.method === "POST" && pathname === "/api/session/workspace") {
+    const candidate = normalizeWorkspaceCode(req.body?.accessCode || req.body?.workspaceCode || req.body?.code);
+    if (candidate && allowedWorkspaceCodes.includes(candidate)) workspaceCode = candidate;
+  }
   if (!workspaceCode) {
     return res.status(403).json({ error: "workspace access code is not allowed" });
   }

@@ -12,7 +12,13 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   const cacheable = ["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
-  if (!cacheable || url.pathname.startsWith("/share/") || url.pathname === "/basic-auth") return;
+  if (!cacheable) {
+    if (request.mode === "navigate") {
+      event.respondWith(fetch(request).catch(() => caches.match("/offline.html")));
+    }
+    return;
+  }
+  if (url.pathname.startsWith("/share/") || url.pathname === "/basic-auth") return;
   if (url.pathname.startsWith("/api/")) return;
   event.respondWith(fetch(request).then((response) => {
     if (response.status === 401 || response.status === 403) return response;
