@@ -2596,15 +2596,21 @@ function recordScheduledJobMutation(req, callName, args = {}) {
   if (!job) return;
   if (!Array.isArray(job.gitTouchedPaths)) job.gitTouchedPaths = [];
   const add = (value) => {
-    const normalized = String(value || "").trim().replaceAll("\\", "/").replace(/^\/+/, "");
+    const raw = String(value || "").trim().replaceAll("\\", "/");
+    const normalized = raw ? path.posix.normalize(raw).replace(/^\.\//, "").replace(/^\/+/, "") : "";
     if (normalized && !job.gitTouchedPaths.includes(normalized)) job.gitTouchedPaths.push(normalized);
   };
   const name = String(callName || "");
-  if (["write_file", "format_code", "delete_file", "create_directory", "search_replace", "process_image"].includes(name)) add(args.path || args.outputPath);
+  if (["write_file", "format_code", "delete_file", "create_directory"].includes(name)) add(args.path);
+  if (name === "search_replace") {
+    if (args.path) add(args.path);
+    else job.gitTouchAll = true;
+  }
+  if (name === "process_image") { add(args.path); add(args.outputPath); }
   if (name === "rename_file") { add(args.fromPath); add(args.toPath); }
   if (name === "zip_unzip") { add(args.sourcePath); add(args.archivePath); add(args.targetPath); }
   if (name === "generate_image") add(args.outputPath);
-  if (["run_terminal", "run_build", "run_tests"].includes(name)) job.gitMayModifyWorkspace = true;
+  if (["run_terminal", "run_build", "run_tests", "git_ops", "export_import_workspace", "manage_snapshots", "diff_merge", "deploy_application"].includes(name)) job.gitTouchAll = true;
 }
 
 async function workspaceGitFingerprint(workspaceCode) {
@@ -2752,16 +2758,17 @@ async function finishScheduledAgentRecipeJob(job) {
       const startingPaths = new Set(Array.isArray(job.gitStartStatusPaths) ? job.gitStartStatusPaths : []);
       const changedPaths = parseGitStatusPorcelain(`## ${snapshot.branch}\0${snapshot.status}`).files
         .flatMap((item) => [item.path, item.originalPath]).filter(Boolean)
-        .map((item) => String(item).replaceAll("\\", "/").replace(/^\/+/, ""))
+        .map((item) => path.posix.normalize(String(item).replaceAll("\\", "/")).replace(/^\.\//, "").replace(/^\/+/, ""))
         .filter((item) => !startingPaths.has(item) && !isManagedGitPath(item));
       const startedHead = String(job.gitStartHead || "").trim();
       if (startedHead && snapshot.head && startedHead !== snapshot.head) {
         const diff = await workspaceContextStore.run(workspaceContextForCode(schedule.workspaceCode), () => runGit(["diff", "--name-only", `${startedHead}..${snapshot.head}`], true));
-        const committedPaths = String(diff.stdout || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean).map((item) => item.replaceAll("\\", "/").replace(/^\/+/, "")).filter((item) => !startingPaths.has(item) && !isManagedGitPath(item));
+        const committedPaths = String(diff.stdout || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean).map((item) => path.posix.normalize(item.replaceAll("\\", "/")).replace(/^\.\//, "").replace(/^\/+/, "")).filter((item) => !startingPaths.has(item) && !isManagedGitPath(item));
         changedPaths.push(...committedPaths);
         snapshot.committedPaths = committedPaths;
       }
-      const externalChange = !job.gitMayModifyWorkspace && changedPaths.some((item) => !writtenPaths.has(item)) && gitChangeMatches(schedule, snapshot);
+      const isTouched = (item) => [...writtenPaths].some((written) => item === written || item.startsWith(`${written}/`));
+      const externalChange = !job.gitTouchAll && changedPaths.some((item) => !isTouched(item)) && gitChangeMatches(schedule, snapshot);
       // Baseline at completion so edits produced by the recipe itself do not
       // create an unbounded self-trigger loop.
       schedule.gitChangeFingerprint = snapshot.fingerprint;
@@ -2809,7 +2816,7 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
         const gitStart = await workspaceGitFingerprint(schedule.workspaceCode).catch(() => null);
         gitStartFingerprint = gitStart?.fingerprint || "";
         gitStartHead = gitStart?.head || "";
-        gitStartStatusPaths = parseGitStatusPorcelain(`## ${gitStart?.branch || ""}\0${gitStart?.status || ""}`).files.flatMap((item) => [item.path, item.originalPath]).filter(Boolean).map((item) => String(item).replaceAll("\\", "/").replace(/^\/+/, ""));
+        gitStartStatusPaths = parseGitStatusPorcelain(`## ${gitStart?.branch || ""}\0${gitStart?.status || ""}`).files.flatMap((item) => [item.path, item.originalPath]).filter(Boolean).map((item) => path.posix.normalize(String(item).replaceAll("\\", "/")).replace(/^\.\//, "").replace(/^\/+/, ""));
       }
       const syntheticReq = {
         body: {
@@ -2831,7 +2838,7 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
       job.gitStartHead = gitStartHead;
       job.gitStartStatusPaths = gitStartStatusPaths;
       job.gitTouchedPaths = [];
-      job.gitMayModifyWorkspace = false;
+      job.gitTouchAll = false;
       schedule.lastJobId = job.id;
       schedule.lastJobStatus = job.status;
       schedule.lastRunAt = new Date().toISOString();
@@ -7114,6 +7121,7 @@ function startSubagentJob(job) {
       headers: {},
       ip: "internal-subagent",
       traceId: job.id,
+      chatJobId: job.parentId || "",
       abortSignal: job.abortController.signal,
       internalAgentAuthorization: {
         apiKeyFingerprint: job.apiKeyFingerprint,
