@@ -44,7 +44,14 @@ or updates the admin account and prompts locally when a password is needed.
 
 ## Integration boundary
 
-The Node app will eventually use this service as its identity provider. The
-first integration should add a short-lived, signed login handoff and stable
-user ID, then enforce workspace ownership in Node. Do not treat a workspace
-code as a credential.
+Remote AI Access now has an optional relying-party integration for the existing
+TG11 Accounts OIDC provider. Enable `TG11_OIDC_ENABLED`, register the exact
+`/auth/tg11/callback` URL, and keep `TG11_OIDC_SESSION_SECRET` outside the
+repository. The Node app verifies issuer, audience, nonce, expiry, RS256
+signature, and PKCE before creating its own short-lived session. The returned
+OIDC `sub` is the stable TG11 UUID; email is display metadata only.
+
+The Django account center remains a separate local account service for future
+per-user ownership and administration. Do not treat a workspace code as a
+credential; the next ownership phase must map the OIDC subject to workspace
+records explicitly.

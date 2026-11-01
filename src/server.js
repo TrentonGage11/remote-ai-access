@@ -80,6 +80,14 @@ import {
   verifyBasicAuthSession
 } from "./basic-auth-session.js";
 import {
+  createOidcSession,
+  createOidcState,
+  createPkcePair,
+  parseAndVerifyIdToken,
+  verifyOidcSession,
+  verifyOidcState
+} from "./tg11-oidc.js";
+import {
   CHAT_ARCHIVE_FORMAT,
   normalizeStoredArchivePayload,
   readStoredArchive,
@@ -8539,6 +8547,21 @@ const authPass = process.env.BASIC_AUTH_PASS || "";
 const basicAuthSessionSecret = String(process.env.BASIC_AUTH_SESSION_SECRET || createHash("sha256").update(`${authUser}\0${authPass}\0remote-ai-access-session`).digest("hex"));
 const basicAuthSessionTtlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60 * 1000, Number(process.env.BASIC_AUTH_SESSION_TTL_MS || 12 * 60 * 60 * 1000)));
 const revokedBasicAuthSessions = new Map();
+const oidcEnabled = String(process.env.TG11_OIDC_ENABLED || "false").trim().toLowerCase() === "true";
+const oidcIssuer = String(process.env.TG11_OIDC_ISSUER || "https://accounts.tg11.org").replace(/\/+$/, "");
+const oidcClientId = String(process.env.TG11_OIDC_CLIENT_ID || "").trim();
+const oidcClientSecret = String(process.env.TG11_OIDC_CLIENT_SECRET || "");
+const oidcRedirectUri = String(process.env.TG11_OIDC_REDIRECT_URI || `${configuredAppBaseUrl || "http://127.0.0.1:8787"}/auth/tg11/callback`).trim();
+const oidcSessionSecret = String(process.env.TG11_OIDC_SESSION_SECRET || basicAuthSessionSecret);
+const oidcSessionTtlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60 * 1000, Number(process.env.TG11_OIDC_SESSION_TTL_MS || 12 * 60 * 60 * 1000)));
+const OIDC_STATE_COOKIE = "raa_oidc_state";
+const OIDC_VERIFIER_COOKIE = "raa_oidc_verifier";
+const OIDC_SESSION_COOKIE = "raa_oidc_session";
+let oidcDiscoveryPromise = null;
+if (oidcEnabled && (!oidcClientId || !process.env.TG11_OIDC_SESSION_SECRET)) {
+  console.error("TG11 OIDC requires TG11_OIDC_CLIENT_ID and TG11_OIDC_SESSION_SECRET.");
+  process.exit(1);
+}
 const basicAuthLoginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -8563,7 +8586,26 @@ function hasBasicAuthSession(req) {
   return verifyBasicAuthSession(token, { username: authUser, secret: basicAuthSessionSecret });
 }
 
+function oidcCookieOptions(req, maxAge = 10 * 60 * 1000) {
+  return { httpOnly: true, sameSite: "lax", secure: Boolean(req.secure || configuredAppBaseUrl.startsWith("https://")), path: "/", maxAge };
+}
+
+function oidcSession(req) {
+  return verifyOidcSession(parseCookieHeader(req.headers.cookie || "")[OIDC_SESSION_COOKIE], { secret: oidcSessionSecret, nowMs: Date.now() });
+}
+
+async function oidcDiscovery() {
+  if (!oidcDiscoveryPromise) {
+    oidcDiscoveryPromise = fetch(`${oidcIssuer}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(10_000) })
+      .then(async (response) => { if (!response.ok) throw new Error(`OIDC discovery failed (${response.status})`); return response.json(); })
+      .catch((error) => { oidcDiscoveryPromise = null; throw error; });
+  }
+  return oidcDiscoveryPromise;
+}
+
 function chatArchiveSubject(req) {
+  const oidc = oidcSession(req);
+  if (oidc?.sub) return `oidc:${oidc.sub}`;
   if (authEnabled && authUser) return `basic-auth:${authUser}`;
   if (hasValidApiKey(req)) return "api-key";
   return "local";
@@ -8618,16 +8660,17 @@ function renderBasicAuthPage({ nextPath = "/", error = "", authenticated = false
   const safeNext = normalizeBasicAuthReturnPath(nextPath);
   const escapedNext = escapeBasicAuthHtml(safeNext);
   const errorMarkup = error ? `<p class="login-error" role="alert">${escapeBasicAuthHtml(error)}</p>` : "";
+  const oidcMarkup = oidcEnabled && oidcClientId ? `<a class="login-button login-oidc" href="/auth/tg11/login?next=${encodeURIComponent(safeNext)}">Sign in with TG11</a>` : "";
   const formMarkup = authenticated
-    ? `<p class="login-status">Signed in with the browser session.</p><a class="login-button" href="${escapedNext}">Continue</a><form method="post" action="/basic-auth/logout"><button class="login-link" type="submit">Sign out</button></form>`
-    : `${errorMarkup}<form method="post" action="/basic-auth"><input type="hidden" name="next" value="${escapedNext}"><label>Username<input name="username" type="text" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="login-button" type="submit">Sign in</button></form>`;
+    ? `<p class="login-status">Signed in with the browser session.</p><a class="login-button" href="${escapedNext}">Continue</a><form method="post" action="/basic-auth/logout"><button class="login-link" type="submit">Sign out</button></form><form method="post" action="/auth/tg11/logout"><button class="login-link" type="submit">Sign out of TG11</button></form>`
+    : `${errorMarkup}${oidcMarkup}<form method="post" action="/basic-auth"><input type="hidden" name="next" value="${escapedNext}"><label>Username<input name="username" type="text" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="login-button" type="submit">Sign in</button></form>`;
   return `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in | Remote AI Access</title><style>:root{color-scheme:light dark;--bg:#eef3ed;--panel:#fff;--ink:#14231c;--muted:#5d6f65;--line:#c9d5cd;--accent:#16734a;--danger:#ad3329}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:linear-gradient(145deg,#e7efe9,#f7f4eb);color:var(--ink);font-family:"Segoe UI",sans-serif}.login-shell{width:min(100%,420px);border:1px solid var(--line);border-top:5px solid var(--accent);background:var(--panel);padding:28px;box-shadow:0 18px 50px rgba(20,35,28,.13)}h1{margin:0 0 8px;font-size:1.8rem;letter-spacing:0}p{color:var(--muted);line-height:1.5}form{display:grid;gap:16px;margin-top:22px}label{display:grid;gap:6px;font-weight:650}input{width:100%;min-height:44px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:9px 11px;font:inherit}.login-button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:0;background:var(--accent);color:#fff;padding:10px 18px;font:700 1rem/1 inherit;text-decoration:none;cursor:pointer}.login-link{border:0;background:none;color:var(--muted);text-decoration:underline;cursor:pointer;font:inherit}.login-error{color:var(--danger);font-weight:650}.login-status{color:var(--accent);font-weight:650}@media(prefers-color-scheme:dark){:root{--bg:#101813;--panel:#17231c;--ink:#edf5f0;--muted:#a9b9af;--line:#405047;--accent:#51b984}body{background:linear-gradient(145deg,#101813,#20231d)}}</style></head><body><main class="login-shell"><h1>Remote AI Access</h1><p>Sign in with the same credentials used by HTTP Basic Auth.</p>${formMarkup}</main></body></html>`;
 }
 
 app.get("/basic-auth", (req, res) => {
-  if (!authEnabled) return res.redirect(303, "/");
+  if (!authEnabled && !oidcEnabled) return res.redirect(303, "/");
   const nextPath = normalizeBasicAuthReturnPath(req.query?.next);
-  return res.type("html").send(renderBasicAuthPage({ nextPath, authenticated: hasBasicAuthSession(req) }));
+  return res.type("html").send(renderBasicAuthPage({ nextPath, authenticated: hasBasicAuthSession(req) || Boolean(oidcSession(req)) }));
 });
 
 app.post("/basic-auth", basicAuthLoginLimiter, (req, res) => {
@@ -8651,12 +8694,74 @@ app.post("/basic-auth/logout", (req, res) => {
   return res.redirect(303, "/basic-auth");
 });
 
-if (authEnabled) {
+app.get("/auth/tg11/login", async (req, res) => {
+  if (!oidcEnabled || !oidcClientId) return res.status(404).send("TG11 sign-in is not enabled.");
+  try {
+    const discovery = await oidcDiscovery();
+    const state = createOidcState({ secret: oidcSessionSecret, returnPath: normalizeBasicAuthReturnPath(req.query?.next) });
+    const pkce = createPkcePair();
+    res.cookie(OIDC_STATE_COOKIE, state.value, oidcCookieOptions(req));
+    res.cookie(OIDC_VERIFIER_COOKIE, pkce.verifier, oidcCookieOptions(req));
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: oidcClientId,
+      redirect_uri: oidcRedirectUri,
+      scope: String(process.env.TG11_OIDC_SCOPES || "openid profile email"),
+      state: state.value,
+      nonce: state.payload.nonce,
+      code_challenge: pkce.challenge,
+      code_challenge_method: "S256"
+    });
+    return res.redirect(303, `${discovery.authorization_endpoint}?${params}`);
+  } catch (error) {
+    return res.status(502).send(`TG11 sign-in is unavailable: ${escapeBasicAuthHtml(error.message)}`);
+  }
+});
+
+app.get("/auth/tg11/callback", async (req, res) => {
+  if (!oidcEnabled || !oidcClientId) return res.status(404).send("TG11 sign-in is not enabled.");
+  const cookies = parseCookieHeader(req.headers.cookie || "");
+  const state = verifyOidcState(cookies[OIDC_STATE_COOKIE], { secret: oidcSessionSecret });
+  const verifier = String(cookies[OIDC_VERIFIER_COOKIE] || "");
+  if (!state || !verifier || !req.query?.code) return res.status(400).send("Invalid or expired TG11 sign-in request.");
+  if (req.query?.error) return res.status(401).send("TG11 sign-in was not completed.");
+  try {
+    const discovery = await oidcDiscovery();
+    const tokenResponse = await fetch(discovery.token_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code: String(req.query.code), redirect_uri: oidcRedirectUri, client_id: oidcClientId, ...(oidcClientSecret ? { client_secret: oidcClientSecret } : {}), code_verifier: verifier }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    const tokenData = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokenData.id_token) throw new Error("TG11 token exchange failed");
+    const jwksResponse = await fetch(discovery.jwks_uri, { signal: AbortSignal.timeout(10_000) });
+    if (!jwksResponse.ok) throw new Error("TG11 signing keys unavailable");
+    const claims = parseAndVerifyIdToken(tokenData.id_token, { issuer: oidcIssuer, audience: oidcClientId, nonce: state.nonce, jwks: await jwksResponse.json() });
+    const session = createOidcSession({ subject: claims.sub, email: claims.email || "", secret: oidcSessionSecret, ttlMs: oidcSessionTtlMs });
+    res.clearCookie(OIDC_STATE_COOKIE, oidcCookieOptions(req));
+    res.clearCookie(OIDC_VERIFIER_COOKIE, oidcCookieOptions(req));
+    res.cookie(OIDC_SESSION_COOKIE, session, oidcCookieOptions(req, oidcSessionTtlMs));
+    return res.redirect(303, normalizeBasicAuthReturnPath(state.returnPath));
+  } catch (error) {
+    return res.status(502).send(`TG11 sign-in failed: ${escapeBasicAuthHtml(error.message)}`);
+  }
+});
+
+app.post("/auth/tg11/logout", (req, res) => {
+  res.clearCookie(OIDC_SESSION_COOKIE, oidcCookieOptions(req));
+  return res.redirect(303, "/basic-auth");
+});
+
+if (authEnabled || oidcEnabled) {
   app.use((req, res, next) => {
-    if (hasBasicAuthSession(req)) {
+    const oidc = oidcSession(req);
+    if (hasBasicAuthSession(req) || oidc) {
       req.basicAuthAuthenticated = true;
+      req.oidcSubject = oidc?.sub || null;
       return next();
     }
+    if (!authEnabled) return res.status(401).send("Authentication required. Sign in with TG11 at /auth/tg11/login.");
     const header = req.headers.authorization;
     if (!header?.startsWith("Basic ")) {
       res.set("WWW-Authenticate", "Basic realm=Remote AI Access");
