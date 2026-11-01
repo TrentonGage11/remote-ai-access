@@ -5662,13 +5662,29 @@ async function executeApprovedWorkspaceDeployment(args = {}, action = "activate"
 
 async function callInternalApiFromAgent(args = {}) {
   const rawPath = String(args.path || "").trim();
-  if (!rawPath || !rawPath.startsWith("/api/")) {
-    throw new Error("path must start with /api/");
+  let url;
+  try {
+    url = new URL(rawPath, appBaseUrl);
+  } catch {
+    throw new Error("path must be a valid same-origin /api/ path");
   }
-  if (rawPath.startsWith("/api/admin/")) {
+  const normalizedPath = url.pathname;
+  if (!rawPath || url.origin !== new URL(appBaseUrl).origin || !normalizedPath.startsWith("/api/")) {
+    throw new Error("path must be a valid same-origin /api/ path");
+  }
+  let decodedPath = normalizedPath;
+  try {
+    decodedPath = decodeURIComponent(normalizedPath);
+  } catch {
+    throw new Error("path contains invalid encoding");
+  }
+  if (decodedPath !== normalizedPath || decodedPath.includes("\\") || decodedPath.split("/").includes("..")) {
+    throw new Error("path traversal is not allowed");
+  }
+  if (normalizedPath === "/api/admin" || normalizedPath.startsWith("/api/admin/")) {
     throw new Error("/api/admin endpoints are not available to agent tools");
   }
-  if (/^\/api\/chat\/subagents\/[^/]+\/approve(?:\?|$)/.test(rawPath)) {
+  if (/^\/api\/chat\/subagents\/[^/]+\/(?:approve|tdd-approve)$/.test(normalizedPath)) {
     throw new Error("coding subagent approval requires an authenticated browser user");
   }
 
@@ -5683,7 +5699,6 @@ async function callInternalApiFromAgent(args = {}) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const url = new URL(rawPath, appBaseUrl);
     const query = args?.query;
     if (query && typeof query === "object") {
       for (const [key, value] of Object.entries(query)) {
@@ -5697,6 +5712,8 @@ async function callInternalApiFromAgent(args = {}) {
     const headers = {};
     if (args.headers && typeof args.headers === "object") {
       for (const [key, value] of Object.entries(args.headers)) {
+        const lowerKey = String(key).toLowerCase();
+        if (["origin", "x-raa-internal-token", "x-workspace-code", "authorization"].includes(lowerKey)) continue;
         headers[String(key)] = String(value);
       }
     }
@@ -5706,6 +5723,7 @@ async function callInternalApiFromAgent(args = {}) {
       for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-workspace-code") delete headers[key];
       headers["x-workspace-code"] = workspaceCode;
       headers["x-raa-internal-token"] = internalApiToken;
+      headers.Origin = new URL(appBaseUrl).origin;
     }
 
     const security = getEffectiveSecuritySettingsSync();
@@ -8819,7 +8837,7 @@ app.post("/auth/tg11/logout", (req, res) => {
 if (authEnabled || oidcEnabled) {
   app.use((req, res, next) => {
     const pathname = new URL(req.originalUrl || req.url || "/", appBaseUrl).pathname;
-    if (oidcEnabled && (pathname === "/health" || pathname === "/healthz" || hasValidApiKey(req))) return next();
+    if (oidcEnabled && (pathname === "/health" || pathname === "/healthz")) return next();
     if (hasBasicAuthSession(req)) {
       req.basicAuthAuthenticated = true;
       return next();
@@ -8842,6 +8860,7 @@ if (authEnabled || oidcEnabled) {
       req.oidcSubject = oidc.sub;
       return next();
     }
+    if (oidcEnabled && hasValidApiKey(req)) return next();
     if (!authEnabled) return res.status(401).send("Authentication required. Sign in with TG11 at /auth/tg11/login.");
     res.set("WWW-Authenticate", "Basic realm=Remote AI Access");
     return res.status(401).send("Authentication required.");
@@ -8886,7 +8905,8 @@ app.use("/api", (req, res, next) => {
     return;
   }
 
-  if (!hasValidApiKey(req, security) && !hasValidBrowserFileSession(req, pathname)) {
+  const browserAuthenticated = Boolean(req.basicAuthAuthenticated || req.oidcAuthenticated);
+  if (!hasValidApiKey(req, security) && !hasValidBrowserFileSession(req, pathname) && !browserAuthenticated) {
     const hint = security.apiKeyRequireHeaderOnly
       ? `Provide header ${security.apiKeyHeaderName}`
       : `Provide header ${security.apiKeyHeaderName}`;
@@ -9952,7 +9972,9 @@ app.delete("/api/chat/subagents/:subagentId", async (req, res) => {
 
 app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
   const requestOrigin = String(req.headers.origin || "").trim();
-  if (!requestOrigin || ((authEnabled || oidcEnabled) && !req.basicAuthAuthenticated)) {
+  const security = getEffectiveSecuritySettingsSync();
+  const browserAuthenticated = Boolean(req.basicAuthAuthenticated || req.oidcAuthenticated);
+  if (!requestOrigin || ((authEnabled || oidcEnabled || security.apiKeyAuthEnabled) && !browserAuthenticated)) {
     return res.status(403).json({ error: "coding subagent approval requires an authenticated browser session" });
   }
   const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
@@ -9984,7 +10006,9 @@ app.post("/api/chat/subagents/:subagentId/approve", async (req, res) => {
 app.post("/api/chat/subagents/:subagentId/tdd-approve", async (req, res) => {
   try {
     const requestOrigin = String(req.headers.origin || "").trim();
-    if (!requestOrigin || ((authEnabled || oidcEnabled) && !req.basicAuthAuthenticated)) {
+    const security = getEffectiveSecuritySettingsSync();
+    const browserAuthenticated = Boolean(req.basicAuthAuthenticated || req.oidcAuthenticated);
+    if (!requestOrigin || ((authEnabled || oidcEnabled || security.apiKeyAuthEnabled) && !browserAuthenticated)) {
       return res.status(403).json({ error: "TDD approval requires an authenticated browser session" });
     }
     const job = subagentJobStore.get(String(req.params.subagentId || "").trim());
@@ -10387,7 +10411,9 @@ app.get("/api/operations/tool-containers", async (_req, res) => {
 
 app.delete("/api/operations/tool-containers", async (req, res) => {
   const requestOrigin = String(req.headers.origin || "").trim();
-  if (!requestOrigin || ((authEnabled || oidcEnabled) && !req.basicAuthAuthenticated)) {
+  const security = getEffectiveSecuritySettingsSync();
+  const browserAuthenticated = Boolean(req.basicAuthAuthenticated || req.oidcAuthenticated);
+  if (!requestOrigin || ((authEnabled || oidcEnabled || security.apiKeyAuthEnabled) && !browserAuthenticated)) {
     return res.status(403).json({ error: "managed container cleanup requires an authenticated browser session" });
   }
   if (String(req.body?.confirmation || "") !== MANAGED_TOOL_CONTAINER_CONFIRMATION) {
@@ -11895,10 +11921,14 @@ app.get("/api/tests/profiles", (_req, res) => {
 
 app.post("/api/tests/run", async (req, res) => {
   try {
+    const requestedCwd = String(req.body?.cwd || "project").trim().toLowerCase();
+    if (oidcWorkspaceOwnershipEnabled && requestedCwd === "project" && !req.basicAuthAuthenticated) {
+      return res.status(403).json({ error: "project test runs require the admin browser session; use cwd=workspace for an owned workspace" });
+    }
     const result = await runAutomatedTestProfile({
       profile: req.body?.profile,
       timeoutMs: req.body?.timeoutMs,
-      cwd: req.body?.cwd
+      cwd: requestedCwd
     });
     await appendAuditLog(req, "tests-run", {
       profile: result.profile,
