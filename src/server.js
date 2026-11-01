@@ -318,6 +318,7 @@ let deploymentActivationQueue = Promise.resolve();
 let usageLedgerWriteQueue = Promise.resolve();
 let chatJobPersistenceWriteQueue = Promise.resolve();
 let chatJobPersistenceTimer = null;
+let agentRecipeScheduleSaveQueue = Promise.resolve();
 
 const port = Number(process.env.PORT || 8787);
 const host = String(process.env.HOST || "127.0.0.1").trim() || "127.0.0.1";
@@ -2679,14 +2680,18 @@ function startGitRecipeTriggerPolling() {
 }
 
 async function saveAgentRecipeSchedules() {
-  await fsp.mkdir(path.dirname(agentRecipeScheduleDbPath), { recursive: true });
-  const schedules = [...agentRecipeScheduleStore.values()].map((schedule) => {
-    const { timer, ...stored } = schedule;
-    return stored;
-  });
-  const tempPath = `${agentRecipeScheduleDbPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-  await fsp.writeFile(tempPath, `${JSON.stringify({ version: 1, schedules }, null, 2)}\n`, "utf8");
-  await fsp.rename(tempPath, agentRecipeScheduleDbPath);
+  const write = async () => {
+    await fsp.mkdir(path.dirname(agentRecipeScheduleDbPath), { recursive: true });
+    const schedules = [...agentRecipeScheduleStore.values()].map((schedule) => {
+      const { timer, ...stored } = schedule;
+      return stored;
+    });
+    const tempPath = `${agentRecipeScheduleDbPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    await fsp.writeFile(tempPath, `${JSON.stringify({ version: 1, schedules }, null, 2)}\n`, "utf8");
+    await fsp.rename(tempPath, agentRecipeScheduleDbPath);
+  };
+  agentRecipeScheduleSaveQueue = agentRecipeScheduleSaveQueue.catch(() => undefined).then(write);
+  return agentRecipeScheduleSaveQueue;
 }
 
 function resolveScheduledProviderModel(providerValue, modelValue) {
@@ -4014,7 +4019,7 @@ async function zipSandboxPath(sourcePath, archivePath) {
   const cwd = sourceStat.isDirectory() ? sourceAbs : path.dirname(sourceAbs);
   const includeTarget = sourceStat.isDirectory() ? "." : path.basename(sourceAbs);
   try {
-    await execFileAsync("zip", ["-r", "-q", archiveAbs, includeTarget], { cwd, timeout: 120000 });
+    await execFileAsync("zip", ["-r", "-q", "-y", archiveAbs, includeTarget], { cwd, timeout: 120000 });
   } catch (error) {
     throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
   }
@@ -4035,7 +4040,7 @@ async function createDirectoryDownloadZip(sourceAbs, sourceRel) {
   const cwd = sourceRel ? path.dirname(sourceAbs) : sourceAbs;
   const includeTarget = sourceRel ? path.basename(sourceAbs) : ".";
   try {
-    await execFileAsync("zip", ["-r", "-q", zipPath, includeTarget], { cwd, timeout: 300000 });
+    await execFileAsync("zip", ["-r", "-q", "-y", zipPath, includeTarget], { cwd, timeout: 300000 });
     return { zipPath, zipName, tempDir };
   } catch (error) {
     await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -4471,6 +4476,9 @@ async function runDockerShellCommand(commandLine, cwdPath, timeoutMs, options = 
 
 async function runSingleSafeTerminalCommand(commandName, args, cwdPath, timeoutMs, options = {}) {
   const name = String(commandName || "").trim().toLowerCase();
+  if (terminalRuntime === "host" && (authEnabled || allowedWorkspaceCodes.length > 0)) {
+    throw new Error("host terminal runtime is disabled when authentication or workspace allow-listing is enabled; use TERMINAL_RUNTIME=docker");
+  }
   if (blockedTerminalCommandsAlways.has(name)) {
     throw new Error(`command '${name}' is blocked on this server`);
   }
@@ -5063,7 +5071,8 @@ async function runAutomatedTestProfile(args = {}) {
   const profile = String(args.profile || "npm-test").trim().toLowerCase();
   const timeoutMs = Math.max(2000, Math.min(10 * 60 * 1000, Number(args.timeoutMs || 120000)));
   const cwdScope = String(args.cwd || "project").trim().toLowerCase();
-  const cwd = ["sandbox", "workspace"].includes(cwdScope) ? getSandboxRoot() : projectRoot;
+  const sandboxTest = ["sandbox", "workspace"].includes(cwdScope);
+  const cwd = sandboxTest ? getSandboxRoot() : projectRoot;
   const requestedTestPath = String(args.path || "").trim();
 
   let command = "npm";
@@ -5087,7 +5096,29 @@ async function runAutomatedTestProfile(args = {}) {
   }
 
   try {
-    const result = await execFileAsync(command, commandArgs, { cwd, timeout: timeoutMs });
+    const result = sandboxTest
+      ? await runSafeTerminalCommand(command, commandArgs, "", timeoutMs)
+      : await execFileAsync(command, commandArgs, {
+        cwd,
+        timeout: timeoutMs,
+        env: {
+          PATH: process.env.PATH || "/usr/bin:/bin",
+          HOME: path.join(projectRoot, ".home"),
+          TMPDIR: path.join(projectRoot, ".cache"),
+          LANG: process.env.LANG || "C.UTF-8",
+          LC_ALL: process.env.LC_ALL || "C.UTF-8",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          NO_COLOR: "1"
+        }
+      });
+    if (sandboxTest && !result.ok) {
+      const error = new Error(result.stderr || `test command exited with ${result.code || 1}`);
+      error.code = result.code || 1;
+      error.stdout = result.stdout;
+      error.stderr = result.stderr;
+      throw error;
+    }
     const stdout = String(result.stdout || "").slice(0, 50000);
     const stderr = String(result.stderr || "").slice(0, 50000);
     return {
@@ -9105,7 +9136,7 @@ function writeGitHttpBackendOutput(res, output) {
 async function handleGitHttp(req, res, next) {
   try {
     const workspaceCode = normalizeWorkspaceCode(req.params.workspace);
-    if (!workspaceCode || (allowedWorkspaceCodes.length > 0 && !allowedWorkspaceCodes.includes(workspaceCode))) {
+    if (!workspaceCode || (requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(workspaceCode)) {
       return res.status(404).send("Repository not found.");
     }
     if (!requireGitHttpAuth(req, res)) {
