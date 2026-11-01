@@ -302,7 +302,7 @@ const terminalDockerAllowedImages = new Set(
   ].filter((item) => isValidDockerImageName(item))
 );
 const terminalHostFallbackCommands = new Set(
-  String(process.env.TERMINAL_HOST_FALLBACK_COMMANDS || "7z,7za,7zr,vfa")
+  String(process.env.TERMINAL_HOST_FALLBACK_COMMANDS || "")
     .split(",")
     .map((item) => String(item || "").trim().toLowerCase())
     .filter(Boolean)
@@ -1194,7 +1194,38 @@ function resolveSandboxPath(inputPath = "") {
   if (absolute !== sandboxRoot && !absolute.startsWith(sandboxPrefix)) {
     throw new Error("path escapes sandbox");
   }
+  assertSandboxPathContainedSync(absolute);
   return { rel, absolute };
+}
+
+// Lexical path checks are not enough when a workspace contains a symlink. Walk
+// to the deepest existing component and verify its real path remains below the
+// workspace root. This is synchronous because every file API funnels through
+// resolveSandboxPath, including paths used before an async filesystem call.
+function assertSandboxPathContainedSync(absolute) {
+  const sandboxRoot = path.resolve(getSandboxRoot());
+  let rootReal;
+  try {
+    rootReal = fs.realpathSync.native(sandboxRoot);
+  } catch {
+    throw new Error("sandbox root is unavailable");
+  }
+  let current = absolute;
+  while (true) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat) {
+      if (stat.isSymbolicLink()) throw new Error("path traverses a symbolic link");
+      let real;
+      try { real = fs.realpathSync.native(current); } catch { throw new Error("path cannot be resolved safely"); }
+      if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) {
+        throw new Error("path resolves outside sandbox");
+      }
+      return;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) throw new Error("path cannot be resolved safely");
+    current = parent;
+  }
 }
 
 async function assertNoSymlinkAncestors(absolute) {
@@ -2109,10 +2140,15 @@ async function runAutomaticReviewWorkflow(req, job, result) {
   let diff = "";
   let status = "";
   try {
-    [{ stdout: status }, { stdout: diff }] = await Promise.all([
-      execFileAsync("git", ["status", "--short"], { cwd, timeout: 10_000, maxBuffer: 200_000 }),
-      execFileAsync("git", ["diff", "--no-color", "--no-ext-diff"], { cwd, timeout: 10_000, maxBuffer: 1_000_000 })
+    const [statusResult, diffResult] = await Promise.all([
+      runGit(["status", "--short"], true),
+      runGit(["diff", "--no-color", "--no-ext-diff"], true)
     ]);
+    if (statusResult.code !== 0 || diffResult.code !== 0) {
+      throw new Error(String(statusResult.stderr || diffResult.stderr || "git review command failed"));
+    }
+    status = String(statusResult.stdout || "");
+    diff = String(diffResult.stdout || "");
   } catch (error) {
     return { ...workflow, status: "changes_requested", error: String(error?.message || error).slice(0, 1000) };
   }
@@ -4469,7 +4505,10 @@ async function runSingleSafeTerminalCommand(commandName, args, cwdPath, timeoutM
   const invocation = resolveTerminalInvocation(name, args);
   const commandArgs = invocation.args;
   const commandToExecute = invocation.command;
-  const effectiveRuntime = terminalRuntime === "docker" && !invocation.preferHostRuntime ? "docker" : "host";
+  if (terminalRuntime === "docker" && invocation.preferHostRuntime) {
+    throw new Error(`command '${name}' requires host fallback, which is disabled when TERMINAL_RUNTIME=docker`);
+  }
+  const effectiveRuntime = terminalRuntime === "docker" ? "docker" : "host";
   const requestedDockerImage = String(options?.dockerImage || "").trim();
   const dockerImage = effectiveRuntime === "docker" ? normalizeRequestedDockerImage(requestedDockerImage) : null;
 
