@@ -2561,7 +2561,7 @@ function globPathMatches(patternValue, pathValue) {
     const key = `${pi}:${ti}`;
     if (memo.has(key)) return memo.get(key);
     let result = false;
-    if (pi === patternParts.length) result = ti === targetParts.length;
+    if (pi === patternParts.length) result = ti <= targetParts.length;
     else if (patternParts[pi] === "**") result = match(pi + 1, ti) || (ti < targetParts.length && match(pi, ti + 1));
     else if (ti < targetParts.length) {
       const segment = patternParts[pi];
@@ -2600,7 +2600,7 @@ async function pollGitRecipeTriggers() {
         if (gitChangeMatches(schedule, snapshot)) {
           schedule.gitPendingFingerprint = snapshot.fingerprint;
           schedule.gitPendingSince = new Date(now).toISOString();
-        } else {
+        } else if (!schedule.gitPendingFingerprint) {
           schedule.gitPendingFingerprint = null;
           schedule.gitPendingSince = null;
         }
@@ -2631,7 +2631,7 @@ async function saveAgentRecipeSchedules() {
     const { timer, ...stored } = schedule;
     return stored;
   });
-  const tempPath = `${agentRecipeScheduleDbPath}.tmp-${process.pid}`;
+  const tempPath = `${agentRecipeScheduleDbPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   await fsp.writeFile(tempPath, `${JSON.stringify({ version: 1, schedules }, null, 2)}\n`, "utf8");
   await fsp.rename(tempPath, agentRecipeScheduleDbPath);
 }
@@ -2661,8 +2661,9 @@ async function finishScheduledAgentRecipeJob(job) {
       schedule.gitHead = snapshot.head;
       schedule.gitPendingFingerprint = null;
       schedule.gitPendingSince = null;
-    } else if (schedule.gitPendingFingerprint) {
-      schedule.gitChangeFingerprint = schedule.gitPendingFingerprint;
+    } else if (snapshot) {
+      schedule.gitChangeFingerprint = snapshot.fingerprint;
+      schedule.gitHead = snapshot.head;
       schedule.gitPendingFingerprint = null;
       schedule.gitPendingSince = null;
     }
@@ -11442,7 +11443,8 @@ app.get("/api/files/code-map", async (req, res) => {
     if (!stat.isDirectory()) return res.status(400).json({ error: "code-map path must be a directory" });
     const cacheKey = `${getWorkspaceContext().code}:${rel || "."}`;
     let map = refresh ? null : codeMapCache.get(cacheKey);
-    if (!map || Date.now() - Date.parse(map.generatedAt || 0) > 60_000) {
+    const hadFreshMap = Boolean(map && Date.now() - Date.parse(map.generatedAt || 0) <= 60_000);
+    if (!hadFreshMap) {
       const pending = codeMapBuilds.get(cacheKey) || buildCodeMap(absolute);
       codeMapBuilds.set(cacheKey, pending);
       try { map = await pending; } finally { if (codeMapBuilds.get(cacheKey) === pending) codeMapBuilds.delete(cacheKey); }
@@ -11450,7 +11452,7 @@ app.get("/api/files/code-map", async (req, res) => {
     }
     await appendAuditLog(req, "code-map", { path: rel, refreshed: refresh, ...codeMapSummary(map) });
     const { root: _root, ...publicMap } = map;
-    return res.json({ ok: true, path: rel, cached: !refresh && Boolean(codeMapCache.get(cacheKey) === map), ...publicMap, summary: codeMapSummary(map) });
+    return res.json({ ok: true, path: rel, cached: !refresh && hadFreshMap, ...publicMap, summary: codeMapSummary(map) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to build code map") });
   }

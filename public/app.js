@@ -2910,7 +2910,6 @@ async function retryFailedUserMessage(chatId, userMessageId) {
     statusEl.textContent = `Error: ${error.message}`;
   } finally {
     sendInFlight = false;
-    sendBtnEl.disabled = false;
     sendBtnEl.disabled = !navigator.onLine || sendInFlight;
   }
 }
