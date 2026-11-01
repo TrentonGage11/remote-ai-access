@@ -5847,14 +5847,17 @@ async function manageSandboxPermissions(args = {}) {
   return { ok: true, path: rel, mode: modeText, recursive };
 }
 
-function listScheduledTasks() {
-  return [...scheduledTasks.values()].map((task) => ({
+function listScheduledTasks(req) {
+  const workspaceCode = getWorkspaceContext().code;
+  return [...scheduledTasks.values()]
+    .filter((task) => task.workspaceCode === workspaceCode && resourceOwnerAllowed(req, task))
+    .map((task) => ({
     id: task.id,
     tool: task.tool,
     runAt: task.runAt,
     createdAt: task.createdAt,
     status: task.status
-  }));
+    }));
 }
 
 async function createNotification(req, message, level = "info", metadata = null) {
@@ -5877,6 +5880,11 @@ async function createNotification(req, message, level = "info", metadata = null)
 
 function visibleNotifications(req, limit = 50) {
   const workspaceCode = getWorkspaceContext().code;
+  if (!oidcWorkspaceOwnershipEnabled) {
+    return notificationStore
+      .filter((item) => item.workspaceCode === workspaceCode || req?.basicAuthAuthenticated)
+      .slice(0, limit);
+  }
   const ownerSub = requestOwnerSub(req);
   return notificationStore
     .filter((item) => {
@@ -7921,7 +7929,7 @@ async function executeAgentTool(req, callName, args) {
     case "schedule_task": {
       const action = String(args?.action || "").trim().toLowerCase();
       if (action === "list") {
-        return { ok: true, tasks: listScheduledTasks() };
+        return { ok: true, tasks: listScheduledTasks(req) };
       }
       if (action === "cancel") {
         const id = String(args?.id || "").trim();
@@ -7929,6 +7937,9 @@ async function executeAgentTool(req, callName, args) {
           throw new Error("task id not found");
         }
         const task = scheduledTasks.get(id);
+        if (task.workspaceCode !== getWorkspaceContext().code || !resourceOwnerAllowed(req, task)) {
+          throw new Error("task id not found");
+        }
         clearTimeout(task.timer);
         task.status = "cancelled";
         scheduledTasks.set(id, task);
@@ -7953,18 +7964,22 @@ async function executeAgentTool(req, callName, args) {
           }
           task.status = "running";
           scheduledTasks.set(id, task);
-          const syntheticReq = { ip: "scheduler", headers: { "user-agent": "scheduler" } };
-          try {
-            const result = await executeAgentTool(syntheticReq, tool, toolArgs);
-            task.status = "completed";
-            task.resultSummary = JSON.stringify(result).slice(0, 1000);
-            await createNotification(syntheticReq, `Scheduled task ${id} completed: ${tool}`, "success");
-          } catch (error) {
-            task.status = "failed";
-            task.resultSummary = String(error?.message || error).slice(0, 1000);
-            await createNotification(syntheticReq, `Scheduled task ${id} failed: ${tool}`, "error");
-          }
-          scheduledTasks.set(id, task);
+          const taskContext = workspaceContextForCode(task.workspaceCode);
+          taskContext.ownerSub = task.ownerSub || "";
+          await workspaceContextStore.run(taskContext, async () => {
+            const syntheticReq = { ip: "scheduler", headers: { "user-agent": "scheduler" }, ownerSub: task.ownerSub || "" };
+            try {
+              const result = await executeAgentTool(syntheticReq, tool, toolArgs);
+              task.status = "completed";
+              task.resultSummary = JSON.stringify(result).slice(0, 1000);
+              await createNotification(syntheticReq, `Scheduled task ${id} completed: ${tool}`, "success");
+            } catch (error) {
+              task.status = "failed";
+              task.resultSummary = String(error?.message || error).slice(0, 1000);
+              await createNotification(syntheticReq, `Scheduled task ${id} failed: ${tool}`, "error");
+            }
+            scheduledTasks.set(id, task);
+          });
         }, delayMs);
 
         scheduledTasks.set(id, {
@@ -7975,6 +7990,8 @@ async function executeAgentTool(req, callName, args) {
           createdAt,
           runAt,
           status: "scheduled",
+          workspaceCode: getWorkspaceContext().code,
+          ownerSub: requestOwnerSub(req),
           timer,
           resultSummary: null
         });
