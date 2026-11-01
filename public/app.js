@@ -752,12 +752,18 @@ function offlineDraftKey() {
 function saveOfflineDraft() {
   if (!promptEl) return;
   const value = String(promptEl.value || "");
-  if (value.trim()) storageSet(offlineDraftKey(), value.slice(0, 50_000));
+  if (value.trim()) storageSet(offlineDraftKey(), JSON.stringify({ value: value.slice(0, 50_000), savedAt: Date.now(), expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000 }));
   else storageRemove(offlineDraftKey());
 }
 
 function restoreOfflineDraft() {
-  const value = storageGet(offlineDraftKey());
+  const raw = storageGet(offlineDraftKey());
+  let value = "";
+  try {
+    const parsed = JSON.parse(raw || "");
+    if (parsed.expiresAt > Date.now()) value = String(parsed.value || "");
+    else storageRemove(offlineDraftKey());
+  } catch { value = String(raw || ""); }
   if (value && promptEl && !promptEl.value) {
     promptEl.value = value;
     statusEl.textContent = navigator.onLine ? "Recovered an unsent draft from this workspace." : "Offline draft recovered; reconnect before sending.";

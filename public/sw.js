@@ -1,5 +1,5 @@
 const CACHE = "raa-shell-v2";
-const SHELL = ["/", "/index.html", "/styles.css?v=20261031b", "/app.js?v=20261031d", "/offline.html", "/manifest.webmanifest", "/icon.svg"];
+const SHELL = ["/", "/index.html", "/styles.css?v=20261031b", "/app.js?v=20261031h", "/offline.html", "/manifest.webmanifest", "/icon.svg"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });

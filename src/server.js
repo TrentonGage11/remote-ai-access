@@ -15,7 +15,7 @@ import { promisify } from "util";
 import { execFile, spawn } from "child_process";
 import { fileURLToPath } from "url";
 import { AsyncLocalStorage } from "async_hooks";
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, timingSafeEqual } from "crypto";
 import { pipeline } from "stream/promises";
 import { resolveProviderMessageContext } from "./chat-context.js";
 import { buildBoundedAgentConversation, serializeBoundedToolOutput } from "./compatible-agent-context.js";
@@ -183,6 +183,7 @@ const deploymentHelperSocketPath = String(process.env.DEPLOYMENT_HELPER_SOCKET_P
 const deploymentHelperTimeoutMs = Math.max(5_000, Math.min(120_000, Number(process.env.DEPLOYMENT_HELPER_TIMEOUT_MS || 30_000)));
 
 const execFileAsync = promisify(execFile);
+const scryptAsync = promisify(scrypt);
 const safeTerminalCommands = new Set([
   "node", "npm", "npx", "pnpm", "yarn", "bun",
   "python", "python3", "pip", "pip3", "pytest", "virtualenv",
@@ -2555,16 +2556,29 @@ async function pollGitRecipeTriggers() {
     try {
       const snapshot = await workspaceGitFingerprint(schedule.workspaceCode);
       if (!schedule.gitChangeFingerprint) { schedule.gitChangeFingerprint = snapshot.fingerprint; continue; }
-      if (snapshot.fingerprint === schedule.gitChangeFingerprint) continue;
-      schedule.gitChangeFingerprint = snapshot.fingerprint;
       const now = Date.now();
       const debounceMs = Number(schedule.gitChange?.debounceMinutes || 0) * 60_000;
-      if (schedule.lastGitChangeAt && now - Date.parse(schedule.lastGitChangeAt) < debounceMs) continue;
-      if (!gitChangeMatches(schedule, snapshot)) continue;
+      if (snapshot.fingerprint !== schedule.gitChangeFingerprint) {
+        schedule.gitChangeFingerprint = snapshot.fingerprint;
+        if (gitChangeMatches(schedule, snapshot)) {
+          schedule.gitPendingFingerprint = snapshot.fingerprint;
+          schedule.gitPendingSince = new Date(now).toISOString();
+        } else {
+          schedule.gitPendingFingerprint = null;
+          schedule.gitPendingSince = null;
+        }
+        await saveAgentRecipeSchedules();
+        continue;
+      }
+      if (!schedule.gitPendingFingerprint || now - Date.parse(schedule.gitPendingSince || 0) < debounceMs) continue;
+      const previousJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
+      if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) continue;
       schedule.lastGitChangeAt = new Date(now).toISOString();
       await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
       const refreshed = await workspaceGitFingerprint(schedule.workspaceCode);
       schedule.gitChangeFingerprint = refreshed.fingerprint;
+      schedule.gitPendingFingerprint = null;
+      schedule.gitPendingSince = null;
       await saveAgentRecipeSchedules();
     } catch (error) {
       console.error(`Git recipe trigger failed for ${schedule.id}:`, error?.message || error);
@@ -5182,22 +5196,22 @@ async function collectWorkspaceBundleFiles(paths = []) {
   return { files, totalBytes };
 }
 
-function encryptWorkspaceBundle(bundle, password) {
+async function encryptWorkspaceBundle(bundle, password) {
   const passphrase = String(password || "");
   if (passphrase.length < 8) throw new Error("bundle password must be at least 8 characters");
   const salt = randomBytes(16);
   const iv = randomBytes(12);
-  const key = scryptSync(passphrase, salt, 32);
+  const key = await scryptAsync(passphrase, salt, 32);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const ciphertext = Buffer.concat([cipher.update(JSON.stringify(bundle), "utf8"), cipher.final()]);
   return `RAA-BUNDLE-1\n${JSON.stringify({ salt: salt.toString("base64"), iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") })}`;
 }
 
-function decryptWorkspaceBundle(raw, password) {
+async function decryptWorkspaceBundle(raw, password) {
   const text = String(raw || "");
   if (!text.startsWith("RAA-BUNDLE-1\n")) throw new Error("unsupported workspace bundle format");
   const envelope = JSON.parse(text.slice("RAA-BUNDLE-1\n".length));
-  const key = scryptSync(String(password || ""), Buffer.from(envelope.salt, "base64"), 32);
+  const key = await scryptAsync(String(password || ""), Buffer.from(envelope.salt, "base64"), 32);
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "base64"));
   decipher.setAuthTag(Buffer.from(envelope.tag, "base64"));
   const plaintext = Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64")), decipher.final()]).toString("utf8");
@@ -11139,7 +11153,7 @@ app.post("/api/files/bundles/export", async (req, res) => {
       files: files.map((item) => ({ path: item.path, bytes: item.content.length, content: item.content.toString("base64") })),
       metadata
     };
-    const bundleText = encryptWorkspaceBundle(bundle, req.body?.password);
+    const bundleText = await encryptWorkspaceBundle(bundle, req.body?.password);
     await appendAuditLog(req, "workspace-bundle-export", { count: files.length, bytes: totalBytes });
     return res.json({ ok: true, filename: `workspace-${getWorkspaceContext().code}.raa-bundle`, count: files.length, bytes: totalBytes, metadata: metadata ? { snapshots: metadata.snapshots.length, audit: metadata.audit.length, recipes: metadata.recipes.length, gitHistory: Boolean(metadata.gitBundle?.content), gitHistorySkipped: metadata.gitBundle?.skipped || false } : null, bundle: bundleText });
   } catch (error) {
@@ -11149,7 +11163,7 @@ app.post("/api/files/bundles/export", async (req, res) => {
 
 app.post("/api/files/bundles/preview", async (req, res) => {
   try {
-    const bundle = decryptWorkspaceBundle(req.body?.bundle, req.body?.password);
+    const bundle = await decryptWorkspaceBundle(req.body?.bundle, req.body?.password);
     const files = bundle.files.map((item) => ({ path: item.path, bytes: Number(item.bytes || Buffer.from(item.content || "", "base64").length) }));
     return res.json({ ok: true, version: bundle.version, workspaceCode: bundle.workspaceCode, createdAt: bundle.createdAt, files, metadata: bundle.metadata ? { snapshots: bundle.metadata.snapshots?.length || 0, audit: bundle.metadata.audit?.length || 0, recipes: bundle.metadata.recipes?.length || 0, gitHistory: Boolean(bundle.metadata.gitBundle?.content) } : null });
   } catch (error) {
@@ -11159,7 +11173,7 @@ app.post("/api/files/bundles/preview", async (req, res) => {
 
 app.post("/api/files/bundles/restore", async (req, res) => {
   try {
-    const bundle = decryptWorkspaceBundle(req.body?.bundle, req.body?.password);
+    const bundle = await decryptWorkspaceBundle(req.body?.bundle, req.body?.password);
     const selected = new Set((Array.isArray(req.body?.paths) ? req.body.paths : bundle.files.map((item) => item.path)).map((item) => normalizeSandboxRelativePath(item)).filter(Boolean));
     const restoreMetadata = req.body?.restoreMetadata && typeof req.body.restoreMetadata === "object"
       ? req.body.restoreMetadata
@@ -11244,7 +11258,12 @@ app.post("/api/files/bundles/restore", async (req, res) => {
       const imported = metadata.audit.slice(-200)
         .filter((entry) => entry && typeof entry === "object")
         .map((entry) => ({
-          ...entry,
+          timestamp: new Date().toISOString(),
+          action: "bundle-imported-audit",
+          sourceAction: String(entry.action || "unknown").slice(0, 120),
+          sourceTimestamp: String(entry.timestamp || "").slice(0, 80),
+          sourceTraceId: String(entry.traceId || "").slice(0, 160),
+          sourcePayload: sanitizeAuditPayload(entry.payload || {}),
           workspaceCode: getWorkspaceContext().code,
           importedFromBundleAt: new Date().toISOString()
         }));
