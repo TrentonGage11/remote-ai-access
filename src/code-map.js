@@ -46,10 +46,15 @@ function parseSource(source, extension) {
     addMatches(/\b(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g, "function");
     addMatches(/\b(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/g, "class");
     addMatches(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, "function");
+    addMatches(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g, "function");
     lines.forEach((line, index) => {
       if (line.length > 4096) return;
-      const match = line.match(/\bimport\s+(?:.+?\s+from\s+)?["']([^"']+)["']/) || line.match(/\brequire\(\s*["']([^"']+)["']\s*\)/);
-      if (match) { const item = { source: match[1].slice(0, 300), line: index + 1 }; imports.push(item); dependencies.push(item.source); }
+      const matches = [
+        ...line.matchAll(/\bimport\s+(?:.+?\s+from\s+)?["']([^"']+)["']/g),
+        ...line.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
+        ...line.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)
+      ];
+      for (const match of matches) { const item = { source: match[1].slice(0, 300), line: index + 1 }; imports.push(item); dependencies.push(item.source); }
     });
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");

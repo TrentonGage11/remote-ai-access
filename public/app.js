@@ -2879,6 +2879,10 @@ async function submitUserMessageRequest(chatId, userMessageId) {
 }
 
 async function retryFailedUserMessage(chatId, userMessageId) {
+  if (sendInFlight || !navigator.onLine) {
+    statusEl.textContent = sendInFlight ? "A request is already in progress." : "Reconnect before retrying.";
+    return;
+  }
   const chat = getChatById(chatId);
   if (!chat) {
     statusEl.textContent = "Chat no longer exists.";
@@ -2890,6 +2894,7 @@ async function retryFailedUserMessage(chatId, userMessageId) {
     return;
   }
 
+  sendInFlight = true;
   sendBtnEl.disabled = true;
   clearFailedRetryTarget();
   renderAll();
@@ -2904,7 +2909,9 @@ async function retryFailedUserMessage(chatId, userMessageId) {
     updateTracePanel(currentTraceId, "error");
     statusEl.textContent = `Error: ${error.message}`;
   } finally {
+    sendInFlight = false;
     sendBtnEl.disabled = false;
+    sendBtnEl.disabled = !navigator.onLine || sendInFlight;
   }
 }
 

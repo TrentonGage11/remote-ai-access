@@ -8367,6 +8367,7 @@ const authUser = process.env.BASIC_AUTH_USER || "";
 const authPass = process.env.BASIC_AUTH_PASS || "";
 const basicAuthSessionSecret = String(process.env.BASIC_AUTH_SESSION_SECRET || createHash("sha256").update(`${authUser}\0${authPass}\0remote-ai-access-session`).digest("hex"));
 const basicAuthSessionTtlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60 * 1000, Number(process.env.BASIC_AUTH_SESSION_TTL_MS || 12 * 60 * 60 * 1000)));
+const revokedBasicAuthSessions = new Map();
 const basicAuthLoginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -8386,6 +8387,8 @@ function basicAuthCredentialsMatch(username, password) {
 
 function hasBasicAuthSession(req) {
   const token = parseCookieHeader(req.headers.cookie || "")[BASIC_AUTH_SESSION_COOKIE];
+  const tokenFingerprint = token ? createHash("sha256").update(token).digest("hex") : "";
+  if (tokenFingerprint && revokedBasicAuthSessions.has(tokenFingerprint)) return false;
   return verifyBasicAuthSession(token, { username: authUser, secret: basicAuthSessionSecret });
 }
 
@@ -8468,6 +8471,11 @@ app.post("/basic-auth", basicAuthLoginLimiter, (req, res) => {
 });
 
 app.post("/basic-auth/logout", (req, res) => {
+  const token = parseCookieHeader(req.headers.cookie || "")[BASIC_AUTH_SESSION_COOKIE];
+  if (token) {
+    revokedBasicAuthSessions.set(createHash("sha256").update(token).digest("hex"), Date.now() + basicAuthSessionTtlMs);
+    for (const [fingerprint, expiresAt] of revokedBasicAuthSessions) if (expiresAt <= Date.now()) revokedBasicAuthSessions.delete(fingerprint);
+  }
   res.clearCookie(BASIC_AUTH_SESSION_COOKIE, { ...basicAuthCookieOptions(req), maxAge: undefined });
   return res.redirect(303, "/basic-auth");
 });
@@ -8606,7 +8614,9 @@ app.use("/api/admin", (req, res, next) => {
   }
 
   const provided = String(req.headers["x-admin-token"] || "").trim();
-  if (!provided || provided !== adminDashboardToken) {
+  const providedBytes = Buffer.from(provided);
+  const expectedBytes = Buffer.from(adminDashboardToken);
+  if (!provided || providedBytes.length !== expectedBytes.length || !timingSafeEqual(providedBytes, expectedBytes)) {
     return res.status(403).json({ error: "Invalid admin token" });
   }
 
