@@ -2544,8 +2544,8 @@ function gitChangeMatches(schedule, snapshot) {
   if (!trigger.paths.length) return true;
   const changedPaths = parseGitStatusPorcelain(`## ${snapshot.branch}\0${snapshot.status}`).files.flatMap((item) => [item.path, item.originalPath]).filter(Boolean);
   return changedPaths.some((changed) => trigger.paths.some((pattern) => {
-    const prefix = pattern.replace(/\*+$/, "");
-    return changed === pattern || (prefix && changed.startsWith(`${prefix}/`));
+    const escaped = pattern.split("**").map((part) => part.split("*").map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
+    return new RegExp(`^${escaped}$`).test(changed) || new RegExp(`^${escaped}(?:/|$)`).test(changed);
   }));
 }
 

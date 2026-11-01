@@ -37,7 +37,7 @@ function parseSource(source, extension) {
   if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension)) {
     try {
       parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
-      parser = "typescript-estree";
+      parser = "typescript-estree-validated-regex-index";
     } catch {
       parser = "bounded-js-imports";
     }
