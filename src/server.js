@@ -9230,6 +9230,50 @@ app.put("/api/admin/security", async (req, res) => {
   }
 });
 
+app.post("/api/admin/ownership/assign", async (req, res) => {
+  try {
+    const resource = String(req.body?.resource || "").trim().toLowerCase();
+    const id = String(req.body?.id || "").trim();
+    const ownerSub = String(req.body?.ownerSub || "").trim().toLowerCase();
+    const workspaceCode = normalizeWorkspaceCode(req.body?.workspaceCode || getWorkspaceContext().code);
+    if (!["schedule", "job", "subagent", "share"].includes(resource) || !id || !ownerSub || !workspaceCode) {
+      return res.status(400).json({ error: "resource, id, ownerSub, and workspaceCode are required" });
+    }
+    if (oidcWorkspaceOwnershipEnabled && !ownerSub.startsWith("basic:") && !oidcWorkspaceOwners.get(ownerSub)?.has(workspaceCode)) {
+      return res.status(400).json({ error: "ownerSub is not mapped to the target workspace" });
+    }
+    let updated = null;
+    if (resource === "schedule") {
+      updated = agentRecipeScheduleStore.get(id);
+      if (!updated || updated.workspaceCode !== workspaceCode) return res.status(404).json({ error: "schedule not found" });
+      updated.ownerSub = ownerSub;
+      if (updated.enabled) armAgentRecipeSchedule(updated);
+      await saveAgentRecipeSchedules();
+    } else if (resource === "job") {
+      updated = chatJobStore.get(id);
+      if (!updated || updated.workspaceCode !== workspaceCode) return res.status(404).json({ error: "chat job not found" });
+      updated.ownerSub = ownerSub;
+      await saveChatJobState();
+      queueMicrotask(dispatchChatJobs);
+    } else if (resource === "subagent") {
+      updated = subagentJobStore.get(id);
+      if (!updated || updated.workspaceCode !== workspaceCode) return res.status(404).json({ error: "subagent not found" });
+      updated.ownerSub = ownerSub;
+      if (updated.status === "queued") startSubagentJob(updated);
+    } else {
+      const db = await readFileShareDb();
+      updated = db.shares.find((item) => item.id === id && item.workspaceCode === workspaceCode);
+      if (!updated) return res.status(404).json({ error: "file share not found" });
+      updated.ownerSub = ownerSub;
+      await writeFileShareDb(db);
+    }
+    await appendAuditLog(req, "ownership-assign", { resource, id, ownerSub, workspaceCode });
+    return res.json({ ok: true, resource, id, ownerSub, workspaceCode });
+  } catch (error) {
+    return res.status(Number(error?.status || 400)).json({ error: String(error?.message || "Failed to assign resource owner") });
+  }
+});
+
 app.get("/api/admin/deployment-approvals", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
