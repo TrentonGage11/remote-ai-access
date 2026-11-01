@@ -15,11 +15,15 @@ function relativeFile(root, file) {
   return path.relative(root, file).split(path.sep).join("/");
 }
 
-function addSymbol(symbols, kind, name, line, exported = false) {
+function addSymbol(symbols, kind, name, line, exported = false, symbolKeys = null) {
   const clean = String(name || "").trim();
   if (!clean) return;
-  if (symbols.some((item) => item.kind === kind && item.name === clean.slice(0, 200) && item.line === line)) return;
-  symbols.push({ kind, name: clean.slice(0, 200), line, exported: Boolean(exported) });
+  if (symbols.length >= 500) return;
+  const nameValue = clean.slice(0, 200);
+  const key = `${kind}\0${nameValue}\0${line}`;
+  if (symbolKeys ? symbolKeys.has(key) : symbols.some((item) => item.kind === kind && item.name === nameValue && item.line === line)) return;
+  symbolKeys?.add(key);
+  symbols.push({ kind, name: nameValue, line, exported: Boolean(exported) });
 }
 
 function maskCommentsAndStrings(source, extension = "") {
@@ -76,6 +80,7 @@ function parseSource(source, extension) {
   const symbols = [];
   const imports = [];
   const dependencies = [];
+  const symbolKeys = new Set();
   let parser = "bounded-regex";
   const rawSource = String(source || "");
   const lines = maskCommentsAndStrings(rawSource, extension).split(/\r?\n/);
@@ -84,7 +89,7 @@ function parseSource(source, extension) {
     lines.forEach((line, index) => {
       if (line.length > 2048) return;
       let match;
-      while ((match = regex.exec(line))) addSymbol(symbols, kind, match[1], index + 1, exported || /^\s*export\b/.test(line));
+      while ((match = regex.exec(line))) addSymbol(symbols, kind, match[1], index + 1, exported || /^\s*export\b/.test(line), symbolKeys);
       regex.lastIndex = 0;
     });
   };
@@ -104,14 +109,24 @@ function parseSource(source, extension) {
     const addImport = (match, offset) => {
       const sourceName = String(match[1] || "").slice(0, 300);
       if (!sourceName) return;
-      const line = importSource.slice(0, offset).split(/\r?\n/).length;
+      const position = offset + Math.max(0, String(match[0] || "").search(/\b(?:import|export)\b/));
+      let low = 0; let high = lineOffsets.length - 1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        if (lineOffsets[middle] <= position) low = middle + 1;
+        else high = middle - 1;
+      }
+      const line = high + 1;
       const item = { source: sourceName, line };
+      if (imports.length >= 500) return;
       imports.push(item); dependencies.push(sourceName);
     };
+    const lineOffsets = [0];
+    for (let index = 0; index < importSource.length; index += 1) if (importSource[index] === "\n") lineOffsets.push(index + 1);
     for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/g)) addImport(match, match.index);
     for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
     for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) addImport(match, match.index);
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:\*\s+(?:as\s+\w+\s+)?|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
+    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?\s+from\s+|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) addImport(match, match.index);
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");

@@ -57,3 +57,13 @@ test("code map parses Go import blocks without treating the parenthesis as a dep
   const map = await buildCodeMap(root);
   assert.deepEqual(map.files[0].imports.map((item) => item.source), ["fmt", "example.com/pkg"]);
 });
+
+test("code map reports import lines accurately and includes export-star dependencies", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-code-map-"));
+  await fsp.writeFile(path.join(root, "main.js"), 'const before = true;\n\nexport * from "./all.js";\nexport * as ns from "./ns.js";\n');
+  const map = await buildCodeMap(root);
+  assert.deepEqual(map.files[0].imports, [
+    { source: "./all.js", line: 3 },
+    { source: "./ns.js", line: 4 }
+  ]);
+});
