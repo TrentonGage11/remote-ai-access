@@ -96,6 +96,7 @@ Small web app you can host on an approved domain. It keeps provider API keys on 
 - `BASIC_AUTH_USER`, `BASIC_AUTH_PASS`: only used if basic auth enabled
 - `BASIC_AUTH_SESSION_SECRET`: optional long random signing key for the `/basic-auth` browser login; defaults to a key derived from the Basic Auth credentials
 - `BASIC_AUTH_SESSION_TTL_MS`: browser login lifetime in milliseconds (default `43200000`, or 12 hours; clamped from 1 minute to 7 days)
+- `ACCOUNT_CENTER_URL`: optional internal Django accounts-center URL for the invite-only identity service. The current Basic Auth login remains the compatibility/admin path until account-to-workspace ownership migration is enabled.
 - `HOST`: Node listen address (default `127.0.0.1`; keep loopback when using a reverse proxy)
 - `ALLOWED_ORIGINS`: optional comma-separated CORS allowlist for `/api/chat`
 - `SANDBOX_ROOT`: folder used by file APIs (default `./sandbox`)
@@ -232,6 +233,16 @@ Detailed tool docs are exposed at `api-tools.html` and `GET /api/tools`.
 
 - Do not expose API key in frontend code
 - Enable `ENABLE_BASIC_AUTH=true` for shared deployments
+
+### Accounts center (invite-only foundation)
+
+The repository now contains `accounts-center/`, a separate Django service using
+SQLite for the initial single-server deployment. It is intentionally not wired
+into the Node login yet. Configure `ACCOUNT_ADMIN_EMAIL=gage@tg11.org`, run its
+`bootstrap_admin` command locally on the server, and use `issue_invite` to
+create one-time registration links. The next integration step is a tested
+OIDC/signed-login handoff plus `ownerId` enforcement on every workspace-scoped
+resource; workspace codes must remain selectors, not credentials.
 - Browser users can sign in at `/basic-auth` with the configured Basic Auth credentials; native HTTP Basic Auth remains available for scripts and password managers
 - Keep `APP_BASE_URL` set to the canonical HTTPS origin so same-origin request validation is deterministic
 - Raw workspace HTML previews run in a script-disabled, opaque-origin iframe
