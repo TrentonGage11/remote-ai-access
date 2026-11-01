@@ -165,6 +165,7 @@ const fileShareDataRoot = path.resolve(process.env.FILE_SHARE_DATA_ROOT || path.
 const fileShareEncryptionSecret = String(process.env.FILE_SHARE_ENCRYPTION_SECRET || "");
 const videoPreviewTranscodeTimeoutMs = Math.max(60_000, Number(process.env.VIDEO_PREVIEW_TRANSCODE_TIMEOUT_MS || 2 * 60 * 60 * 1000));
 const agentRecipeScheduleDbPath = path.resolve(process.env.AGENT_RECIPE_SCHEDULE_DB_PATH || path.join(sandboxBaseRoot, "_admin", "agent-recipe-schedules.json"));
+const oidcRevocationDbPath = path.resolve(process.env.OIDC_REVOCATION_DB_PATH || path.join(sandboxBaseRoot, "_admin", "oidc-revocations.json"));
 const chatJobDbPath = path.resolve(process.env.CHAT_JOB_DB_PATH || path.join(sandboxBaseRoot, "_admin", "chat-jobs.json"));
 const chatArchiveRoot = path.resolve(process.env.CHAT_ARCHIVE_ROOT || path.join(sandboxBaseRoot, "_admin", "chat-archives"));
 const chatArchiveMaxBytes = Math.max(256 * 1024, Math.min(25 * 1024 * 1024, Number(process.env.CHAT_ARCHIVE_MAX_BYTES || 20 * 1024 * 1024)));
@@ -8616,6 +8617,39 @@ const OIDC_VERIFIER_COOKIE = "raa_oidc_verifier";
 const OIDC_SESSION_COOKIE = "raa_oidc_session";
 let oidcDiscoveryPromise = null;
 const revokedOidcSessions = new Map();
+let oidcRevocationWriteQueue = Promise.resolve();
+
+async function loadOidcRevocations() {
+  try {
+    const parsed = JSON.parse(await fsp.readFile(oidcRevocationDbPath, "utf8"));
+    const now = Date.now();
+    for (const [jti, expiresAt] of Object.entries(parsed?.revoked || {})) {
+      if (typeof jti === "string" && Number(expiresAt) > now) revokedOidcSessions.set(jti, Number(expiresAt));
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+
+function persistOidcRevocations() {
+  const operation = oidcRevocationWriteQueue.then(async () => {
+    const now = Date.now();
+    for (const [jti, expiresAt] of revokedOidcSessions) if (expiresAt <= now) revokedOidcSessions.delete(jti);
+    await fsp.mkdir(path.dirname(oidcRevocationDbPath), { recursive: true });
+    const tempPath = `${oidcRevocationDbPath}.${process.pid}.${Date.now()}.tmp`;
+    await fsp.writeFile(tempPath, `${JSON.stringify({ version: 1, revoked: Object.fromEntries(revokedOidcSessions) }, null, 2)}\n`, { mode: 0o600 });
+    await fsp.rename(tempPath, oidcRevocationDbPath);
+  });
+  oidcRevocationWriteQueue = operation.catch(() => {});
+  return operation;
+}
+
+function revokeOidcSession(jti) {
+  const value = String(jti || "").trim();
+  if (!value) return Promise.resolve();
+  revokedOidcSessions.set(value, Date.now() + oidcSessionTtlMs);
+  return persistOidcRevocations();
+}
 if (oidcEnabled && (!oidcClientId || !process.env.TG11_OIDC_SESSION_SECRET)) {
   console.error("TG11 OIDC requires TG11_OIDC_CLIENT_ID and TG11_OIDC_SESSION_SECRET.");
   process.exit(1);
@@ -8755,7 +8789,7 @@ app.post("/basic-auth", basicAuthLoginLimiter, (req, res) => {
   return res.redirect(303, nextPath);
 });
 
-app.post("/basic-auth/logout", (req, res) => {
+app.post("/basic-auth/logout", async (req, res) => {
   const token = parseCookieHeader(req.headers.cookie || "")[BASIC_AUTH_SESSION_COOKIE];
   if (token) {
     revokedBasicAuthSessions.set(createHash("sha256").update(token).digest("hex"), Date.now() + basicAuthSessionTtlMs);
@@ -8763,7 +8797,7 @@ app.post("/basic-auth/logout", (req, res) => {
   }
   res.clearCookie(BASIC_AUTH_SESSION_COOKIE, { ...basicAuthCookieOptions(req), maxAge: undefined });
   const oidc = oidcSession(req);
-  if (oidc?.jti) revokedOidcSessions.set(oidc.jti, Date.now() + oidcSessionTtlMs);
+  if (oidc?.jti) await revokeOidcSession(oidc.jti);
   res.clearCookie(OIDC_SESSION_COOKIE, oidcCookieOptions(req));
   return res.redirect(303, "/basic-auth");
 });
@@ -8827,9 +8861,9 @@ app.get("/auth/tg11/callback", async (req, res) => {
   }
 });
 
-app.post("/auth/tg11/logout", (req, res) => {
+app.post("/auth/tg11/logout", async (req, res) => {
   const oidc = oidcSession(req);
-  if (oidc?.jti) revokedOidcSessions.set(oidc.jti, Date.now() + oidcSessionTtlMs);
+  if (oidc?.jti) await revokeOidcSession(oidc.jti);
   res.clearCookie(OIDC_SESSION_COOKIE, oidcCookieOptions(req));
   return res.redirect(303, "/basic-auth");
 });
@@ -11955,6 +11989,7 @@ app.get("/health", (_req, res) => {
 });
 
 await ensureSandboxReady();
+await loadOidcRevocations();
 await loadAdminSecuritySettings();
 await loadChatJobState();
 await loadAgentRecipeSchedules();
