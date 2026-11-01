@@ -36,5 +36,6 @@ test("excludes server-managed paths from automatic staging", () => {
 
 test("recognizes a no-op commit when Git warnings are written to stderr", () => {
   assert.equal(isNothingToCommit({ code: 1, stdout: "nothing to commit, working tree clean\n", stderr: "warning: permission denied\n" }), true);
+  assert.equal(isNothingToCommit({ code: 1, stdout: "nothing added to commit but untracked files present\n", stderr: "" }), true);
   assert.equal(isNothingToCommit({ code: 1, stdout: "", stderr: "fatal: adding files failed\n" }), false);
 });

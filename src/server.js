@@ -130,6 +130,7 @@ const allowedWorkspaceCodes = String(process.env.WORKSPACE_ACCESS_CODES || "")
   .split(",")
   .map((item) => item.trim().toLowerCase())
   .filter(Boolean);
+const requireWorkspaceAllowList = String(process.env.WORKSPACE_REQUIRE_ALLOWLIST || "false").trim().toLowerCase() === "true";
 const enableAutoSessionBranching = String(process.env.ENABLE_AUTO_SESSION_BRANCH || "false").trim().toLowerCase() === "true";
 const sessionBranchPrefixRaw = String(process.env.SESSION_BRANCH_PREFIX || "session").trim().toLowerCase() || "session";
 const sessionBranchPrefix = sessionBranchPrefixRaw.replace(/[^a-z0-9/_-]/g, "").replace(/^\/+|\/+$/g, "") || "session";
@@ -445,6 +446,7 @@ const videoPreviewJobs = new Map();
 const imagePreviewCacheRoot = path.join(os.tmpdir(), "remote-ai-image-preview-cache");
 const imagePreviewJobs = new Map();
 const codeMapCache = new Map();
+const codeMapBuilds = new Map();
 const adminDashboardToken = String(process.env.ADMIN_DASHBOARD_TOKEN || "").trim();
 const adminSettingsDbPath = path.resolve(process.env.ADMIN_SETTINGS_DB_PATH || path.join(sandboxBaseRoot, "_admin", "settings-db.json"));
 let adminSettingsCache = null;
@@ -1010,7 +1012,7 @@ function resolveRequestedWorkspaceCode(req) {
   const cookieCode = normalizeWorkspaceCode(cookies[workspaceCookieName]);
   const resolved = headerCode || cookieCode || defaultWorkspaceCode;
 
-  if (allowedWorkspaceCodes.length > 0 && !allowedWorkspaceCodes.includes(resolved)) {
+  if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(resolved)) {
     return null;
   }
 
@@ -1504,7 +1506,7 @@ async function runGitCommand(sandboxRoot, args, allowFail = false) {
       return {
         stdout: String(error?.stdout || ""),
         stderr: String(error?.stderr || ""),
-        code: Number.isFinite(Number(error?.code)) ? Number(error.code) : 1
+      code: typeof error?.code === "number" && Number.isFinite(error.code) && error.code > 0 ? error.code : 1
       };
     }
     throw error;
@@ -2543,11 +2545,40 @@ function gitChangeMatches(schedule, snapshot) {
   const trigger = normalizeGitChangeTrigger(schedule?.gitChange);
   if (!trigger.enabled || (trigger.branch && trigger.branch !== snapshot.branch)) return false;
   if (!trigger.paths.length) return true;
-  const changedPaths = parseGitStatusPorcelain(`## ${snapshot.branch}\0${snapshot.status}`).files.flatMap((item) => [item.path, item.originalPath]).filter(Boolean);
-  return changedPaths.some((changed) => trigger.paths.some((pattern) => {
-    const escaped = pattern.split("**").map((part) => part.split("*").map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
-    return new RegExp(`^${escaped}$`).test(changed) || new RegExp(`^${escaped}(?:/|$)`).test(changed);
-  }));
+  const changedPaths = [...(snapshot.committedPaths || []), ...parseGitStatusPorcelain(`## ${snapshot.branch}\0${snapshot.status}`).files.flatMap((item) => [item.path, item.originalPath])].filter(Boolean);
+  return changedPaths.some((changed) => trigger.paths.some((pattern) => globPathMatches(pattern, changed)));
+}
+
+function globPathMatches(patternValue, pathValue) {
+  const pattern = String(patternValue || "").trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  const target = String(pathValue || "").trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  if (!pattern || !target) return false;
+  const patternParts = pattern.split("/");
+  const targetParts = target.split("/");
+  if (patternParts.at(-1) === "") patternParts.push("**");
+  const memo = new Map();
+  const match = (pi, ti) => {
+    const key = `${pi}:${ti}`;
+    if (memo.has(key)) return memo.get(key);
+    let result = false;
+    if (pi === patternParts.length) result = ti === targetParts.length;
+    else if (patternParts[pi] === "**") result = match(pi + 1, ti) || (ti < targetParts.length && match(pi, ti + 1));
+    else if (ti < targetParts.length) {
+      const segment = patternParts[pi];
+      let si = 0, tii = 0, star = -1, backtrack = 0;
+      while (tii < targetParts[ti].length) {
+        if (si < segment.length && segment[si] === targetParts[ti][tii]) { si += 1; tii += 1; continue; }
+        if (si < segment.length && segment[si] === "*") { star = si++; backtrack = tii; continue; }
+        if (star >= 0) { si = star + 1; tii = ++backtrack; continue; }
+        break;
+      }
+      while (si < segment.length && segment[si] === "*") si += 1;
+      result = si === segment.length && match(pi + 1, ti + 1);
+    }
+    memo.set(key, result);
+    return result;
+  };
+  return match(0, 0);
 }
 
 async function pollGitRecipeTriggers() {
@@ -2555,11 +2586,17 @@ async function pollGitRecipeTriggers() {
   for (const schedule of schedules) {
     try {
       const snapshot = await workspaceGitFingerprint(schedule.workspaceCode);
-      if (!schedule.gitChangeFingerprint) { schedule.gitChangeFingerprint = snapshot.fingerprint; continue; }
+      if (!schedule.gitChangeFingerprint) { schedule.gitChangeFingerprint = snapshot.fingerprint; schedule.gitHead = snapshot.head; await saveAgentRecipeSchedules(); continue; }
       const now = Date.now();
       const debounceMs = Number(schedule.gitChange?.debounceMinutes || 0) * 60_000;
       if (snapshot.fingerprint !== schedule.gitChangeFingerprint) {
+        const previousHead = String(schedule.gitHead || "").trim();
+        if (previousHead && snapshot.head && previousHead !== snapshot.head) {
+          const diff = await workspaceContextStore.run(workspaceContextForCode(schedule.workspaceCode), () => runGit(["diff", "--name-only", `${previousHead}..${snapshot.head}`], true));
+          snapshot.committedPaths = String(diff.stdout || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+        }
         schedule.gitChangeFingerprint = snapshot.fingerprint;
+        schedule.gitHead = snapshot.head;
         if (gitChangeMatches(schedule, snapshot)) {
           schedule.gitPendingFingerprint = snapshot.fingerprint;
           schedule.gitPendingSince = new Date(now).toISOString();
@@ -2575,10 +2612,6 @@ async function pollGitRecipeTriggers() {
       if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) continue;
       schedule.lastGitChangeAt = new Date(now).toISOString();
       await runScheduledAgentRecipe(schedule.id, { trigger: "git-change" });
-      const refreshed = await workspaceGitFingerprint(schedule.workspaceCode);
-      schedule.gitChangeFingerprint = refreshed.fingerprint;
-      schedule.gitPendingFingerprint = null;
-      schedule.gitPendingSince = null;
       await saveAgentRecipeSchedules();
     } catch (error) {
       console.error(`Git recipe trigger failed for ${schedule.id}:`, error?.message || error);
@@ -2598,7 +2631,9 @@ async function saveAgentRecipeSchedules() {
     const { timer, ...stored } = schedule;
     return stored;
   });
-  await fsp.writeFile(agentRecipeScheduleDbPath, `${JSON.stringify({ version: 1, schedules }, null, 2)}\n`, "utf8");
+  const tempPath = `${agentRecipeScheduleDbPath}.tmp-${process.pid}`;
+  await fsp.writeFile(tempPath, `${JSON.stringify({ version: 1, schedules }, null, 2)}\n`, "utf8");
+  await fsp.rename(tempPath, agentRecipeScheduleDbPath);
 }
 
 function resolveScheduledProviderModel(providerValue, modelValue) {
@@ -2619,6 +2654,19 @@ async function finishScheduledAgentRecipeJob(job) {
   if (!schedule) return;
   schedule.lastJobStatus = job.status;
   schedule.lastCompletedAt = new Date().toISOString();
+  if (schedule.gitChange?.enabled && schedule.gitPendingFingerprint) {
+    const snapshot = await workspaceGitFingerprint(schedule.workspaceCode).catch(() => null);
+    if (snapshot && snapshot.fingerprint === schedule.gitPendingFingerprint) {
+      schedule.gitChangeFingerprint = snapshot.fingerprint;
+      schedule.gitHead = snapshot.head;
+      schedule.gitPendingFingerprint = null;
+      schedule.gitPendingSince = null;
+    } else if (schedule.gitPendingFingerprint) {
+      schedule.gitChangeFingerprint = schedule.gitPendingFingerprint;
+      schedule.gitPendingFingerprint = null;
+      schedule.gitPendingSince = null;
+    }
+  }
   await saveAgentRecipeSchedules();
   const syntheticReq = { ip: "scheduler", headers: { "user-agent": "agent-recipe-scheduler" }, traceId: job.traceId };
   const level = job.status === "completed" ? "success" : job.status === "cancelled" ? "warning" : "error";
@@ -4283,8 +4331,10 @@ async function prepareTerminalExecution(cwdPath) {
 
   const basePath = String(process.env.PATH || "");
   const toolPath = [pythonScriptsDir, npmBinDir, basePath].filter(Boolean).join(path.delimiter);
+  // Do not expose service credentials or other process secrets to host-mode
+  // workspace commands. Only this explicit, workspace-scoped environment is
+  // inherited by terminal tools.
   const hostExecEnv = {
-    ...process.env,
     PATH: toolPath,
     HOME: homeDir,
     TMPDIR: cacheDir,
@@ -7068,7 +7118,9 @@ async function spawnResearchSubagent(req, args) {
       const codeMapKey = `${workspaceCode}:.`;
       let map = codeMapCache.get(codeMapKey);
       if (!map || Date.now() - Date.parse(map.generatedAt || 0) > 60_000) {
-        map = await buildCodeMap(getWorkspaceContext().sandboxRoot);
+        const pending = codeMapBuilds.get(codeMapKey) || buildCodeMap(getWorkspaceContext().sandboxRoot);
+        codeMapBuilds.set(codeMapKey, pending);
+        try { map = await pending; } finally { if (codeMapBuilds.get(codeMapKey) === pending) codeMapBuilds.delete(codeMapKey); }
         codeMapCache.set(codeMapKey, map);
       }
       const relevant = selectRelevantCodeMapEntries(map, task, 12);
@@ -8811,7 +8863,7 @@ app.post("/api/session/workspace", (req, res) => {
   if (!code) {
     return res.status(400).json({ error: "accessCode is required (letters, numbers, _ or -)" });
   }
-  if (allowedWorkspaceCodes.length > 0 && !allowedWorkspaceCodes.includes(code)) {
+  if ((requireWorkspaceAllowList || allowedWorkspaceCodes.length > 0) && !allowedWorkspaceCodes.includes(code)) {
     return res.status(403).json({ error: "workspace access code is not allowed" });
   }
   setWorkspaceCookie(res, code);
@@ -11184,6 +11236,9 @@ app.post("/api/files/bundles/restore", async (req, res) => {
     for (const item of bundle.files) {
       const rel = normalizeSandboxRelativePath(item.path);
       if (!selected.has(rel)) continue;
+      if (isManagedGitPath(rel) || [".home", ".npm-global", ".python-packages", ".upload-sessions", ".cache"].some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`))) {
+        throw new Error(`managed workspace path cannot be restored: ${rel}`);
+      }
       if (typeof item.content !== "string") throw new Error(`invalid bundle content for ${rel}`);
       selectedBytes += Buffer.byteLength(item.content, "base64");
       if (selectedBytes > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error("selected restore exceeds bundle size limit");
@@ -11365,7 +11420,9 @@ app.get("/api/files/code-map", async (req, res) => {
     const cacheKey = `${getWorkspaceContext().code}:${rel || "."}`;
     let map = refresh ? null : codeMapCache.get(cacheKey);
     if (!map || Date.now() - Date.parse(map.generatedAt || 0) > 60_000) {
-      map = await buildCodeMap(absolute);
+      const pending = codeMapBuilds.get(cacheKey) || buildCodeMap(absolute);
+      codeMapBuilds.set(cacheKey, pending);
+      try { map = await pending; } finally { if (codeMapBuilds.get(cacheKey) === pending) codeMapBuilds.delete(cacheKey); }
       codeMapCache.set(cacheKey, map);
     }
     await appendAuditLog(req, "code-map", { path: rel, refreshed: refresh, ...codeMapSummary(map) });

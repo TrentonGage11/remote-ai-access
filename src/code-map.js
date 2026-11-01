@@ -7,7 +7,8 @@ const IGNORED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache
 const MAX_FILE_BYTES = 512 * 1024;
 
 function normalizeLimit(value, fallback = 2000) {
-  return Math.max(1, Math.min(10_000, Number(value || fallback)));
+  const numeric = Number(value);
+  return Math.max(1, Math.min(10_000, Number.isFinite(numeric) && numeric > 0 ? numeric : fallback));
 }
 
 function relativeFile(root, file) {
@@ -28,6 +29,7 @@ function parseSource(source, extension) {
   const lines = String(source || "").split(/\r?\n/);
   const addMatches = (regex, kind, exported = false) => {
     lines.forEach((line, index) => {
+      if (line.length > 2048) return;
       let match;
       while ((match = regex.exec(line))) addSymbol(symbols, kind, match[1], index + 1, exported || /^\s*export\b/.test(line));
       regex.lastIndex = 0;
@@ -45,6 +47,7 @@ function parseSource(source, extension) {
     addMatches(/\b(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/g, "class");
     addMatches(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, "function");
     lines.forEach((line, index) => {
+      if (line.length > 4096) return;
       const match = line.match(/\bimport\s+(?:.+?\s+from\s+)?["']([^"']+)["']/) || line.match(/\brequire\(\s*["']([^"']+)["']\s*\)/);
       if (match) { const item = { source: match[1].slice(0, 300), line: index + 1 }; imports.push(item); dependencies.push(item.source); }
     });

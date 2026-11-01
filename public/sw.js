@@ -1,4 +1,4 @@
-const CACHE = "raa-shell-v2";
+const CACHE = "raa-shell-v3";
 const SHELL = ["/", "/index.html", "/styles.css?v=20261031b", "/app.js?v=20261031h", "/offline.html", "/manifest.webmanifest", "/icon.svg"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -11,10 +11,11 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  const cacheable = request.mode === "navigate" || ["/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/sw.js", "/manifest.webmanifest", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
+  const cacheable = request.mode === "navigate" || ["/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
   if (!cacheable || url.pathname.startsWith("/share/") || url.pathname === "/basic-auth") return;
   if (url.pathname.startsWith("/api/")) return;
   event.respondWith(fetch(request).then((response) => {
+    if (response.status === 401 || response.status === 403) return response;
     if (!response.ok) throw new Error(`network ${response.status}`);
     const copy = response.clone();
     caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});

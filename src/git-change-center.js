@@ -15,7 +15,7 @@ export function buildAutomaticGitAddArgs(paths = []) {
 }
 
 export function isNothingToCommit(result) {
-  return /nothing to commit|no changes added/i.test(`${result?.stdout || ""}\n${result?.stderr || ""}`);
+  return /nothing (?:added )?to commit|no changes added/i.test(`${result?.stdout || ""}\n${result?.stderr || ""}`);
 }
 
 export function parseGitStatusPorcelain(output) {
