@@ -1,5 +1,6 @@
 import path from "node:path";
 import { promises as fsp } from "node:fs";
+import { parse as parseTypeScript } from "@typescript-eslint/parser";
 
 const DEFAULT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".rb", ".php"]);
 const IGNORED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build", "coverage"]);
@@ -23,6 +24,7 @@ function parseSource(source, extension) {
   const symbols = [];
   const imports = [];
   const dependencies = [];
+  let parser = "bounded-regex";
   const lines = String(source || "").split(/\r?\n/);
   const addMatches = (regex, kind, exported = false) => {
     lines.forEach((line, index) => {
@@ -33,6 +35,12 @@ function parseSource(source, extension) {
   };
 
   if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension)) {
+    try {
+      parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
+      parser = "typescript-estree";
+    } catch {
+      parser = "bounded-js-imports";
+    }
     addMatches(/\b(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g, "function");
     addMatches(/\b(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/g, "class");
     addMatches(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, "function");
@@ -55,7 +63,7 @@ function parseSource(source, extension) {
       if (match) { const item = { source: match[1], line: index + 1 }; imports.push(item); dependencies.push(item.source); }
     });
   }
-  return { parser: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension) ? "bounded-js-imports" : "bounded-regex", symbols: symbols.slice(0, 500), imports: imports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
+  return { parser, symbols: symbols.slice(0, 500), imports: imports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
 }
 
 async function collectFiles(root, fsOps, extensions, files = [], current = root) {

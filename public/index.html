@@ -345,6 +345,18 @@
                     <span>Time zone</span>
                     <input id="recipeTimeZoneInput" type="text" placeholder="America/New_York" />
                   </label>
+                  <label class="model-field model-check" for="recipeGitChangeToggle">
+                    <span>On Git change</span>
+                    <input id="recipeGitChangeToggle" type="checkbox" aria-label="Trigger recipe on Git change" />
+                  </label>
+                  <label class="model-field" for="recipeGitBranchInput">
+                    <span>Git branch</span>
+                    <input id="recipeGitBranchInput" type="text" placeholder="main (optional)" />
+                  </label>
+                  <label class="model-field" for="recipeGitPathsInput">
+                    <span>Git paths</span>
+                    <input id="recipeGitPathsInput" type="text" placeholder="src, tests (optional)" />
+                  </label>
                   <button id="scheduleRecipeBtn" class="btn" type="button">Schedule Selected</button>
                   <button id="refreshRecipeSchedulesBtn" class="btn btn-soft" type="button">Refresh Schedules</button>
                   </div>

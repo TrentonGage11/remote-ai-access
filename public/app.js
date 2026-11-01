@@ -85,6 +85,9 @@ const recipeDailyTimeFieldEl = document.getElementById("recipeDailyTimeField");
 const recipeDailyTimeInputEl = document.getElementById("recipeDailyTimeInput");
 const recipeTimeZoneFieldEl = document.getElementById("recipeTimeZoneField");
 const recipeTimeZoneInputEl = document.getElementById("recipeTimeZoneInput");
+const recipeGitChangeToggleEl = document.getElementById("recipeGitChangeToggle");
+const recipeGitBranchInputEl = document.getElementById("recipeGitBranchInput");
+const recipeGitPathsInputEl = document.getElementById("recipeGitPathsInput");
 const scheduleRecipeBtnEl = document.getElementById("scheduleRecipeBtn");
 const refreshRecipeSchedulesBtnEl = document.getElementById("refreshRecipeSchedulesBtn");
 const recipeSchedulesStatusEl = document.getElementById("recipeSchedulesStatus");
@@ -112,6 +115,7 @@ const FILELAB_SYNTAX_THEME_KEY = "filelab-syntax-theme";
 const CHAT_STATE_KEY = "remote-ai-access-chat-state-v1";
 const HISTORY_EXPORT_KEY = "remote-ai-access-history-v1";
 const CHAT_BACKUPS_KEY = "remote-ai-access-chat-backups-v1";
+const OFFLINE_DRAFT_KEY_PREFIX = "remote-ai-access-offline-draft-v1:";
 const CONTEXT_GLOBAL_KEY = "remote-ai-access-context-global-v1";
 const CONTEXT_PREAMBLE_MAX_CHARS = 8000;
 const CONTEXT_MAX_ENTRIES = 60;
@@ -737,6 +741,26 @@ function saveState() {
   }
 }
 
+function offlineDraftKey() {
+  const code = String(workspaceCodeInputEl?.value || "default").trim().toLowerCase() || "default";
+  return `${OFFLINE_DRAFT_KEY_PREFIX}${code}`;
+}
+
+function saveOfflineDraft() {
+  if (!promptEl) return;
+  const value = String(promptEl.value || "");
+  if (value.trim()) storageSet(offlineDraftKey(), value.slice(0, 50_000));
+  else storageRemove(offlineDraftKey());
+}
+
+function restoreOfflineDraft() {
+  const value = storageGet(offlineDraftKey());
+  if (value && promptEl && !promptEl.value) {
+    promptEl.value = value;
+    statusEl.textContent = navigator.onLine ? "Recovered an unsent draft from this workspace." : "Offline draft recovered; reconnect before sending.";
+  }
+}
+
 function repairChatStateFromStorage() {
   const best = chooseBestState(getPersistedStateCandidates());
   if (best) {
@@ -929,7 +953,8 @@ function renderRecipeSchedules(schedules) {
     title.textContent = schedule.name;
     const meta = document.createElement("div");
     meta.className = "tab-meta";
-    meta.textContent = `${schedule.kind} · ${schedule.provider}:${schedule.model} · ${schedule.enabled ? `next ${formatScheduleDate(schedule.nextRunAt)}` : "disabled"}${schedule.lastJobStatus ? ` · last ${schedule.lastJobStatus}` : ""}`;
+    const gitLabel = schedule.gitChange?.enabled ? ` · Git change${schedule.gitChange.branch ? ` on ${schedule.gitChange.branch}` : ""}` : "";
+    meta.textContent = `${schedule.kind} · ${schedule.provider}:${schedule.model}${gitLabel} · ${schedule.enabled ? `next ${formatScheduleDate(schedule.nextRunAt)}` : "disabled"}${schedule.lastJobStatus ? ` · last ${schedule.lastJobStatus}` : ""}`;
     const controls = document.createElement("div");
     controls.className = "queue-job-controls";
     const toggle = document.createElement("button");
@@ -981,7 +1006,13 @@ async function scheduleSelectedRecipe() {
     runAt: runAtValue ? new Date(runAtValue).toISOString() : new Date(Date.now() + 5 * 60_000).toISOString(),
     intervalMinutes: Number(recipeIntervalMinutesInputEl?.value || 60),
     dailyTime: recipeDailyTimeInputEl?.value || "09:00",
-    timeZone: recipeTimeZoneInputEl?.value || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    timeZone: recipeTimeZoneInputEl?.value || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    gitChange: {
+      enabled: Boolean(recipeGitChangeToggleEl?.checked),
+      branch: String(recipeGitBranchInputEl?.value || "").trim(),
+      paths: String(recipeGitPathsInputEl?.value || "").split(",").map((item) => item.trim()).filter(Boolean),
+      debounceMinutes: 5
+    }
   };
   scheduleRecipeBtnEl.disabled = true;
   try {
@@ -3993,6 +4024,7 @@ async function sendPrompt() {
   saveState();
   renderAll();
   promptEl.value = "";
+  storageRemove(offlineDraftKey());
   clearFailedRetryTarget();
 
   sendBtnEl.disabled = true;
@@ -4590,6 +4622,14 @@ promptEl.addEventListener("keydown", (event) => {
     sendPrompt();
   }
 });
+promptEl.addEventListener("input", saveOfflineDraft);
+function updateOfflineControls() {
+  if (!sendBtnEl) return;
+  sendBtnEl.disabled = !navigator.onLine;
+  if (!navigator.onLine && statusEl) statusEl.textContent = "Offline: your draft is saved locally; reconnect to send.";
+}
+addEventListener("online", updateOfflineControls);
+addEventListener("offline", updateOfflineControls);
 
 if (workspaceSwitchBtnEl) {
   workspaceSwitchBtnEl.addEventListener("click", switchWorkspace);
@@ -4615,6 +4655,8 @@ applyCodeThemeFromFileLab();
 await loadConfig();
 await loadModelCatalog();
 await loadWorkspaceInfo();
+restoreOfflineDraft();
+updateOfflineControls();
 saveState();
 renderAll();
 renderAgentQueueProviderOptions();
