@@ -5847,10 +5847,18 @@ async function manageSandboxPermissions(args = {}) {
   return { ok: true, path: rel, mode: modeText, recursive };
 }
 
+function scheduledTaskOwnerAllowed(req, task) {
+  if (!oidcWorkspaceOwnershipEnabled || req?.basicAuthAuthenticated) return true;
+  const ownerSub = requestOwnerSub(req);
+  const taskOwnerSub = String(task?.ownerSub || "").trim().toLowerCase();
+  return Boolean(ownerSub && taskOwnerSub && ownerSub === taskOwnerSub
+    && ownerCanRunWorkspace(taskOwnerSub, task?.workspaceCode));
+}
+
 function listScheduledTasks(req) {
   const workspaceCode = getWorkspaceContext().code;
   return [...scheduledTasks.values()]
-    .filter((task) => task.workspaceCode === workspaceCode && resourceOwnerAllowed(req, task))
+    .filter((task) => task.workspaceCode === workspaceCode && scheduledTaskOwnerAllowed(req, task))
     .map((task) => ({
     id: task.id,
     tool: task.tool,
@@ -7937,7 +7945,7 @@ async function executeAgentTool(req, callName, args) {
           throw new Error("task id not found");
         }
         const task = scheduledTasks.get(id);
-        if (task.workspaceCode !== getWorkspaceContext().code || !resourceOwnerAllowed(req, task)) {
+        if (task.workspaceCode !== getWorkspaceContext().code || !scheduledTaskOwnerAllowed(req, task)) {
           throw new Error("task id not found");
         }
         clearTimeout(task.timer);
@@ -7956,6 +7964,17 @@ async function executeAgentTool(req, callName, args) {
         const id = `task-${Date.now()}-${scheduledTaskCounter++}`;
         const createdAt = new Date().toISOString();
         const runAt = new Date(Date.now() + delayMs).toISOString();
+        const security = getEffectiveSecuritySettingsSync();
+        const providedKey = String(req?.headers?.[security.apiKeyHeaderName] || "").trim();
+        const deferredAuthorization = req?.internalAgentAuthorization
+          ? { ...req.internalAgentAuthorization }
+          : (security.apiKeyAuthEnabled && security.apiKeys.includes(providedKey)
+            ? {
+              apiKeyFingerprint: createHash("sha256").update(providedKey).digest("hex"),
+              workspaceCode: getWorkspaceContext().code,
+              toolProfile: getAgentToolProfile(req)
+            }
+            : null);
 
         const timer = setTimeout(async () => {
           const task = scheduledTasks.get(id);
@@ -7967,7 +7986,12 @@ async function executeAgentTool(req, callName, args) {
           const taskContext = workspaceContextForCode(task.workspaceCode);
           taskContext.ownerSub = task.ownerSub || "";
           await workspaceContextStore.run(taskContext, async () => {
-            const syntheticReq = { ip: "scheduler", headers: { "user-agent": "scheduler" }, ownerSub: task.ownerSub || "" };
+            const syntheticReq = {
+              ip: "scheduler",
+              headers: { "user-agent": "scheduler" },
+              ownerSub: task.ownerSub || "",
+              internalAgentAuthorization: task.internalAgentAuthorization || null
+            };
             try {
               const result = await executeAgentTool(syntheticReq, tool, toolArgs);
               task.status = "completed";
@@ -7992,6 +8016,7 @@ async function executeAgentTool(req, callName, args) {
           status: "scheduled",
           workspaceCode: getWorkspaceContext().code,
           ownerSub: requestOwnerSub(req),
+          internalAgentAuthorization: deferredAuthorization,
           timer,
           resultSummary: null
         });
