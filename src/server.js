@@ -1046,7 +1046,7 @@ function workspaceCodeAllowedForRequest(req, workspaceCode) {
 function requestOwnerSub(req) {
   if (req?.ownerSub) return String(req.ownerSub).trim().toLowerCase();
   if (req?.internalOwnerSub) return String(req.internalOwnerSub).trim().toLowerCase();
-  if (req?.oidcAuthenticated && req.oidcSubject) return String(req.oidcSubject).trim().toLowerCase();
+  if (req?.oidcSubject) return String(req.oidcSubject).trim().toLowerCase();
   if (req?.basicAuthAuthenticated) return `basic:${String(authUser || "admin").trim().toLowerCase()}`;
   return "";
 }
@@ -5875,6 +5875,13 @@ async function createNotification(req, message, level = "info", metadata = null)
   return entry;
 }
 
+function visibleNotifications(req, limit = 50) {
+  const workspaceCode = getWorkspaceContext().code;
+  return notificationStore
+    .filter((item) => (req?.basicAuthAuthenticated || item.workspaceCode === workspaceCode) && resourceOwnerAllowed(req, item))
+    .slice(0, limit);
+}
+
 async function requestUserInput(req, args = {}) {
   const jobId = String(req?.chatJobId || "").trim();
   const job = jobId ? chatJobStore.get(jobId) : null;
@@ -7186,6 +7193,7 @@ function cancelSubagentJob(job, reason = "Cancelled by parent") {
 
 function startSubagentJob(job) {
   if (!job || !["awaiting_approval", "queued"].includes(job.status)) return false;
+  if (job.starting || job.startedAt) return false;
   if (!ownerCanRunWorkspace(job.ownerSub, job.workspaceCode)) {
     job.status = "failed";
     job.completedAt = new Date().toISOString();
@@ -7193,9 +7201,11 @@ function startSubagentJob(job) {
     recordSubagentEvent(job, "owner-revoked", job.error);
     return false;
   }
+  job.starting = true;
   job.status = "queued";
   recordSubagentEvent(job, "queued", { role: job.role, provider: job.provider, model: job.model });
   queueMicrotask(() => job.workspaceContextStore.run(job.workspaceContext, async () => {
+    job.starting = false;
     if (job.status === "cancelled") return;
     job.status = "running";
     job.startedAt = new Date().toISOString();
@@ -7970,7 +7980,7 @@ async function executeAgentTool(req, callName, args) {
     case "notify_user": {
       if (Boolean(args?.list)) {
         const limit = Math.max(1, Math.min(100, Number(args?.limit || 20)));
-        return { ok: true, notifications: notificationStore.slice(0, limit) };
+        return { ok: true, notifications: visibleNotifications(req, limit) };
       }
       const message = String(args?.message || "").trim();
       if (!message) {
@@ -9073,6 +9083,9 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api/admin", (req, res, next) => {
+  if (oidcEnabled && !req.basicAuthAuthenticated) {
+    return res.status(403).json({ error: "Basic Auth administrator session required" });
+  }
   if (!adminDashboardToken) {
     return res.status(503).json({ error: "Admin dashboard is disabled: set ADMIN_DASHBOARD_TOKEN" });
   }
@@ -9247,7 +9260,10 @@ app.post("/api/admin/ownership/assign", async (req, res) => {
       updated = agentRecipeScheduleStore.get(id);
       if (!updated || updated.workspaceCode !== workspaceCode) return res.status(404).json({ error: "schedule not found" });
       updated.ownerSub = ownerSub;
-      if (updated.enabled) armAgentRecipeSchedule(updated);
+      if (updated.lastJobStatus === "owner-revoked") updated.lastJobStatus = null;
+      updated.enabled = true;
+      updated.nextRunAt = updated.gitChange?.enabled ? null : calculateNextRunAt(updated, Date.now());
+      armAgentRecipeSchedule(updated);
       await saveAgentRecipeSchedules();
     } else if (resource === "job") {
       updated = chatJobStore.get(id);
@@ -10920,10 +10936,7 @@ app.get("/api/openapi.json", (_req, res) => {
 app.get("/api/notifications", async (req, res) => {
   try {
     const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
-    const workspaceCode = getWorkspaceContext().code;
-    const notifications = notificationStore
-      .filter((item) => (req.basicAuthAuthenticated || item.workspaceCode === workspaceCode) && resourceOwnerAllowed(req, item))
-      .slice(0, limit);
+    const notifications = visibleNotifications(req, limit);
     await appendAuditLog(req, "notifications-list", { limit, count: notifications.length });
     return res.json({ notifications });
   } catch (error) {
