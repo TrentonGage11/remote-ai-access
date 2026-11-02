@@ -51,6 +51,9 @@ Small web app you can host on an approved domain. It keeps provider API keys on 
 - `API_RATE_LIMIT_MAX`: max `/api` requests per window per IP (default `3000`)
 - `CHAT_JOB_MAX_CONCURRENT`: maximum agent jobs running at once across the service (default `2`, maximum `12`)
 - `CHAT_JOB_MAX_AGE_MS`: completed and queued job retention window (default `21600000`, six hours)
+- `USAGE_RETENTION_DAYS`: usage-ledger retention window (default `180` days)
+- `USAGE_LEDGER_MAX_BYTES`: bounded usage-ledger size after compaction (default `33554432`)
+- `USAGE_RETENTION_PRUNE_INTERVAL_MS`: minimum interval between usage-ledger compactions (default `900000`)
 - `CHAT_JOB_DB_PATH`: durable queue and result store (default `./sandbox/_admin/chat-jobs.json`)
 - `CHAT_JOB_DEFAULT_WORKSPACE_CONCURRENT`: default concurrent jobs per workspace, bounded by the global maximum
 - `CHAT_JOB_WORKSPACE_CONCURRENCY_JSON`: optional workspace limit overrides, for example `{"default":1,"media":2}`

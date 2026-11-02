@@ -101,7 +101,7 @@ Status: deployed; portable Git-history import is opt-in and bounded
 
 ### Interactive Human-in-the-Loop Flows
 
-Status: implemented foundation; richer choice/approval surfaces deployed
+Status: deployed foundation; product-specific approval templates added in this batch
 
 Agent workflows may pause in a durable `needs_input` state when they need a
 choice, clarification, or explicit approval. The server will create a
@@ -115,7 +115,8 @@ long-running scheduled recipes.
 
 The durable question state, workspace notifications, inline chat answers, resume
 path, and choice/approval notification surface are implemented and deployed.
-Additional product-specific question templates remain optional polish.
+The current templates cover question, clarification, choice, approval, and
+deployment prompts; additional UI-specific templates remain optional polish.
 
 ### Phase 1: Agent Verification Workflows
 
@@ -129,8 +130,9 @@ Status: deployed foundation; semantic dependency metadata added in this batch
 - Optimizer/reviewer graph: **deployed** implementation pass followed by
   independent edge-case and security review, with explicit artifact acceptance.
 - Workspace code map: **deployed** as a workspace-scoped cached `/api/files/code-map`
-  index of symbols/imports/dependencies with bounded parser labels and regex
-  fallback. It skips dependency/build folders and large files.
+  index of symbols/imports/dependencies with bounded parser labels, regex
+  fallback, and classified dependency edges. It skips dependency/build folders
+  and large files. Full Tree-sitter indexing remains future work.
 - No automatic commit or deployment: **done guardrail**; the existing write and Git approval gates
   remain authoritative.
 
@@ -154,10 +156,11 @@ Run one prompt against selected providers and compare output, latency, token use
 
 ### PWA and Offline Shell
 
-Status: deployed foundation
+Status: deployed; offline draft recovery included
 
-Installable UI shell, offline fallback, cached static assets, and explicit offline
-status are deployed. API actions remain network-only and are not silently queued.
+Installable UI shell, offline fallback, cached static assets, explicit offline
+status, and seven-day workspace-scoped unsent draft recovery are deployed. API
+actions remain network-only and are not silently queued.
 
 ### Share Analytics
 
@@ -189,11 +192,12 @@ Paperclip server.
 - Bounded research, review, image, and approval-gated coding subagents are implemented with workspace-scoped operations, role/parent tool intersection, explicit file/directory write scopes, usage/evidence results, active cancellation, and selective artifact/context acceptance. Accepted coding artifacts hand off to Git Change Center for explicit review.
 - Declarative deployment preview, action-bound one-time approvals, and root-owned static activation/rollback are deployed and verified in production. Activation uses immutable releases, fixed Apache templates, a root-owned registry, SPKI-pinned health checks, and automatic failure restoration. Next add similarly bounded Node services; do not grant agents unrestricted SSH or Cloudflare credentials. See [AGENT_DEPLOYMENT_PROFILE.md](AGENT_DEPLOYMENT_PROFILE.md).
 - Queue state and Saved Recipe schedules are durable across service restarts.
-- Add retention controls for metrics, activity, queue results, and exported evidence.
+- Retention controls now cover audit logs, workspace backups, usage ledgers, and queue results; activity and exported-evidence retention remain follow-up work.
 
 ## Recommended follow-on order
 
-1. Add richer product-specific approval templates and offline draft recovery.
-2. Prototype the optional Agent Organization / Mission Control page on top of existing RAA primitives.
-3. Add parser-specific code-map edges where a supported parser is available.
-4. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.
+1. Prototype the optional Agent Organization / Mission Control page on top of existing RAA primitives.
+2. Add parser-specific code-map edges or a full Tree-sitter index where the dependency cost is justified.
+3. Add bounded Node-service deployment support through the privileged helper.
+4. Finish retention controls for activity and exported evidence.
+5. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.

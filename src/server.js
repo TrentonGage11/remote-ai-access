@@ -170,6 +170,9 @@ const chatJobDbPath = path.resolve(process.env.CHAT_JOB_DB_PATH || path.join(san
 const chatArchiveRoot = path.resolve(process.env.CHAT_ARCHIVE_ROOT || path.join(sandboxBaseRoot, "_admin", "chat-archives"));
 const chatArchiveMaxBytes = Math.max(256 * 1024, Math.min(25 * 1024 * 1024, Number(process.env.CHAT_ARCHIVE_MAX_BYTES || 20 * 1024 * 1024)));
 const usageLedgerPath = path.resolve(process.env.USAGE_LEDGER_PATH || path.join(sandboxBaseRoot, "_admin", "usage.jsonl"));
+const usageRetentionDays = Math.max(1, Math.min(3650, Number(process.env.USAGE_RETENTION_DAYS || 180)));
+const usageLedgerMaxBytes = Math.max(256 * 1024, Math.min(256 * 1024 * 1024, Number(process.env.USAGE_LEDGER_MAX_BYTES || 32 * 1024 * 1024)));
+const usageRetentionPruneIntervalMs = Math.max(60_000, Math.min(24 * 60 * 60 * 1000, Number(process.env.USAGE_RETENTION_PRUNE_INTERVAL_MS || 15 * 60 * 1000)));
 const usagePricing = (() => { try { return JSON.parse(process.env.USAGE_PRICING_JSON || "{}"); } catch { return {}; } })();
 const usageMonthlyWarningTokens = Math.max(0, Number(process.env.USAGE_MONTHLY_WARNING_TOKENS || 0));
 const usageMonthlyHardLimitTokens = Math.max(0, Number(process.env.USAGE_MONTHLY_HARD_LIMIT_TOKENS || 0));
@@ -321,6 +324,7 @@ const terminalVfaCommand = String(process.env.TERMINAL_VFA_COMMAND || "").trim()
 const terminalVfaScript = String(process.env.TERMINAL_VFA_SCRIPT || "../VFA/vfa.py").trim() || "../VFA/vfa.py";
 let workspaceBackupTimer = null;
 let lastAuditRetentionRunAt = 0;
+let lastUsageRetentionRunAt = 0;
 let fileShareWriteQueue = Promise.resolve();
 let deploymentApprovalWriteQueue = Promise.resolve();
 let deploymentApprovalMutationQueue = Promise.resolve();
@@ -2051,10 +2055,40 @@ async function appendAuditLog(req, operation, details = {}) {
   }
 }
 
+async function pruneUsageLedger() {
+  const raw = await fsp.readFile(usageLedgerPath, "utf8").catch((error) => error?.code === "ENOENT" ? "" : Promise.reject(error));
+  if (!raw) return;
+  const cutoffMs = Date.now() - (usageRetentionDays * 24 * 60 * 60 * 1000);
+  const kept = [];
+  for (const line of raw.split("\n").map((item) => item.trim()).filter(Boolean)) {
+    try {
+      const parsed = JSON.parse(line);
+      const timestamp = Number(new Date(parsed?.timestamp || 0).getTime() || 0);
+      if (!timestamp || timestamp >= cutoffMs) kept.push(line);
+    } catch {
+      // Drop malformed usage records during compaction.
+    }
+  }
+  let bytes = 0;
+  const bounded = [];
+  for (let index = kept.length - 1; index >= 0; index -= 1) {
+    const line = kept[index];
+    bytes += Buffer.byteLength(line, "utf8") + 1;
+    if (bytes > usageLedgerMaxBytes) break;
+    bounded.push(line);
+  }
+  bounded.reverse();
+  await fsp.writeFile(usageLedgerPath, bounded.length ? `${bounded.join("\n")}\n` : "", { encoding: "utf8", mode: 0o600 });
+}
+
 function appendUsageLedger(entry) {
   const operation = usageLedgerWriteQueue.then(async () => {
     await fsp.mkdir(path.dirname(usageLedgerPath), { recursive: true });
     await fsp.appendFile(usageLedgerPath, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+    if (Date.now() - lastUsageRetentionRunAt > usageRetentionPruneIntervalMs) {
+      lastUsageRetentionRunAt = Date.now();
+      await pruneUsageLedger();
+    }
   });
   usageLedgerWriteQueue = operation.catch(() => {});
   return operation;
@@ -5914,11 +5948,20 @@ async function requestUserInput(req, args = {}) {
   const choices = [...new Set((Array.isArray(args.choices) ? args.choices : [])
     .map((choice) => String(choice || "").trim().slice(0, 200))
     .filter(Boolean))].slice(0, 12);
+  const template = ["question", "clarification", "approval", "choice", "deployment"].includes(String(args.template || "").trim().toLowerCase())
+    ? String(args.template).trim().toLowerCase()
+    : (choices.length > 0 ? "choice" : "question");
+  const title = String(args.title || (template === "approval" ? "Approval required" : template === "clarification" ? "Clarification needed" : "Agent needs your input"))
+    .trim().slice(0, 120);
+  const details = String(args.details || "").trim().slice(0, 2000);
   const question = {
     id: `question-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     jobId,
     prompt,
     choices,
+    template,
+    title,
+    details,
     createdAt: new Date().toISOString(),
     answeredAt: null
   };
@@ -5929,7 +5972,10 @@ async function requestUserInput(req, args = {}) {
     jobId,
     questionId: question.id,
     clientChatId: String(job.requestBody?.clientChatId || job.recovery?.clientChatId || "").slice(0, 160),
-    choices
+    choices,
+    template,
+    title,
+    details
   });
   const error = new Error("Waiting for user input");
   error.code = "USER_INPUT_REQUIRED";
@@ -7022,7 +7068,10 @@ const agentToolDefinitions = [
         type: "object",
         properties: {
           prompt: { type: "string", description: "The question to show the user" },
-          choices: { type: "array", items: { type: "string" }, description: "Optional answer choices" }
+          choices: { type: "array", items: { type: "string" }, description: "Optional answer choices" },
+          template: { type: "string", enum: ["question", "clarification", "approval", "choice", "deployment"] },
+          title: { type: "string", description: "Short approval or question title" },
+          details: { type: "string", description: "Optional supporting details" }
         },
         required: ["prompt"]
       }
@@ -10734,6 +10783,12 @@ app.get("/api/tools", (req, res) => {
       enabled: enableNightlyWorkspaceBackup,
       utcHour: workspaceBackupUtcHour,
       retentionDays: workspaceBackupRetentionDays
+    },
+    retention: {
+      auditDays: auditRetentionDays,
+      usageDays: usageRetentionDays,
+      usageMaxBytes: usageLedgerMaxBytes,
+      chatJobsMaxAgeMs: chatJobMaxAgeMs
     },
     agentToolPolicies: agentToolPolicySummary(agentToolDefinitions),
     workspaceGitRemote: {

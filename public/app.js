@@ -2738,9 +2738,11 @@ function renderMessages() {
     const item = document.createElement("li");
     item.className = "msg assistant user-question-card";
     const choices = Array.isArray(question.choices) ? question.choices : [];
+    const questionTitle = question.title || (question.template === "approval" ? "Approval required" : "Assistant needs your input");
     item.innerHTML = `
-      <div class="msg-head"><strong>Assistant needs your input</strong><span>Paused</span></div>
+      <div class="msg-head"><strong>${escapeHtml(questionTitle)}</strong><span>${escapeHtml(question.template || "question")} · Paused</span></div>
       <div class="md"><p>${escapeHtml(question.prompt || "Please answer the agent question.")}</p></div>
+      ${question.details ? `<div class="muted-inline question-details">${escapeHtml(question.details)}</div>` : ""}
       <div class="question-card-controls">
         ${choices.map((choice) => `<button type="button" class="btn btn-soft question-choice" data-question-job="${escapeHtml(question.jobId)}" data-question-id="${escapeHtml(question.questionId)}" data-question-answer="${escapeHtml(choice)}">${escapeHtml(choice)}</button>`).join("")}
         <input class="question-answer-input" data-question-input="${escapeHtml(question.jobId)}" type="text" placeholder="Type an answer" aria-label="Answer agent question" />

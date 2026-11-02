@@ -14,6 +14,7 @@ test("buildCodeMap indexes symbols and imports while ignoring dependency folders
   const map = await buildCodeMap(root);
   assert.equal(map.fileCount, 1);
   assert.deepEqual(map.files[0].imports[0].source, "pkg");
+  assert.deepEqual(map.files[0].dependencyEdges[0], { source: "pkg", kind: "package", packageName: "pkg" });
   assert.deepEqual(map.files[0].symbols.map((item) => item.name), ["greet", "Widget"]);
   assert.deepEqual(codeMapSummary(map), { version: 1, generatedAt: map.generatedAt, fileCount: 1, symbolCount: 2, importCount: 1, dependencyCount: 1, skippedCount: 0 });
 });

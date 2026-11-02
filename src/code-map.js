@@ -5,6 +5,9 @@ import { parse as parseTypeScript } from "@typescript-eslint/parser";
 const DEFAULT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".rb", ".php"]);
 const IGNORED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build", "coverage"]);
 const MAX_FILE_BYTES = 512 * 1024;
+const BUILTIN_MODULES = new Set([
+  "assert", "buffer", "child_process", "crypto", "events", "fs", "http", "https", "net", "os", "path", "process", "stream", "tls", "url", "util", "worker_threads", "zlib"
+]);
 
 function normalizeLimit(value, fallback = 2000) {
   const numeric = Number(value);
@@ -160,6 +163,18 @@ function parseSource(source, extension) {
   return { parser, symbols: symbols.slice(0, 500), imports: imports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
 }
 
+function classifyDependency(source, filePath) {
+  const value = String(source || "").trim();
+  if (!value) return null;
+  if (/^(?:https?:|data:|node:)/i.test(value)) return { source: value, kind: "external" };
+  if (value.startsWith(".") || value.startsWith("/")) {
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(filePath), value));
+    return { source: value, kind: "relative", resolvedPath: resolved.replace(/^\.\//, "") };
+  }
+  const packageName = value.startsWith("@") ? value.split("/").slice(0, 2).join("/") : value.split("/")[0];
+  return { source: value, kind: BUILTIN_MODULES.has(packageName) ? "builtin" : "package", packageName };
+}
+
 async function collectFiles(root, fsOps, extensions, files = [], current = root) {
   const entries = await fsOps.readdir(current, { withFileTypes: true });
   for (const entry of entries) {
@@ -187,7 +202,11 @@ export async function buildCodeMap(rootPath, options = {}, fsOps = fsp) {
       if (stat.size > MAX_FILE_BYTES) { skipped += 1; continue; }
       const source = await fsOps.readFile(file, "utf8");
       const parsed = parseSource(source, path.extname(file).toLowerCase());
-      entries.push({ path: relativeFile(root, file), bytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed });
+      const relativePath = relativeFile(root, file);
+      const dependencyEdges = parsed.dependencies
+        .map((dependency) => classifyDependency(dependency, relativePath))
+        .filter(Boolean);
+      entries.push({ path: relativePath, bytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed, dependencyEdges });
     } catch (error) {
       if (["EACCES", "ENOENT", "EPERM"].includes(error?.code)) { skipped += 1; continue; }
       throw error;
@@ -233,7 +252,7 @@ export function selectRelevantCodeMapEntries(map, query, limit = 12) {
     path: file.path,
     symbols: (file.symbols || []).slice(0, 40),
     imports: (file.imports || []).slice(0, 40)
-    , dependencies: (file.dependencies || []).slice(0, 40), parser: file.parser || "bounded-regex"
+    , dependencies: (file.dependencies || []).slice(0, 40), dependencyEdges: (file.dependencyEdges || []).slice(0, 40), parser: file.parser || "bounded-regex"
   }));
 }
 
