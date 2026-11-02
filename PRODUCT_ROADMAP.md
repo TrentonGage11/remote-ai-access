@@ -165,6 +165,25 @@ Status: deployed
 
 Views, downloads, last access, expiration warnings, revocation, and one-click expiry extension.
 
+### Agent Organization / Mission Control
+
+Status: planned; optional Paperclip-inspired orchestration mode
+
+Provide a separate page for organizing ongoing work across multiple agents without
+changing the normal Chat, Design Lab, or File Lab workflows. The first version
+should build on RAA's existing queue, schedules, subagents, approvals, workspaces,
+notifications, audit trail, and usage ledger rather than duplicating the entire
+Paperclip server.
+
+- Goal, project, and task hierarchy
+- Agent registry with roles such as researcher, engineer, reviewer, and manager
+- Assignment, delegation, heartbeat, and recurring-task controls
+- Task threads linking plans, chats, blockers, files, artifacts, tests, and Git changes
+- Budget, usage, approval, and pause controls at the task and agent level
+- Links back into Chat, Design Lab, File Lab, and Git Change Center
+- Optional adapter boundary for Paperclip or other external orchestration systems later
+- Preserve RAA's workspace ownership, explicit approvals, bounded tools, and no-automatic-commit guardrails
+
 ## Related Platform Work
 
 - Bounded research, review, image, and approval-gated coding subagents are implemented with workspace-scoped operations, role/parent tool intersection, explicit file/directory write scopes, usage/evidence results, active cancellation, and selective artifact/context acceptance. Accepted coding artifacts hand off to Git Change Center for explicit review.
@@ -175,5 +194,6 @@ Views, downloads, last access, expiration warnings, revocation, and one-click ex
 ## Recommended follow-on order
 
 1. Add richer product-specific approval templates and offline draft recovery.
-2. Add parser-specific code-map edges where a supported parser is available.
-3. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.
+2. Prototype the optional Agent Organization / Mission Control page on top of existing RAA primitives.
+3. Add parser-specific code-map edges where a supported parser is available.
+4. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.
