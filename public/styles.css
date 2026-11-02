@@ -2941,6 +2941,10 @@ textarea:focus {
   gap: 10px;
 }
 
+.diff-dialog .top-actions {
+  flex-wrap: wrap;
+}
+
 .diff-columns h3 {
   margin: 0 0 6px;
   font-size: 0.9rem;
@@ -2976,6 +2980,17 @@ textarea:focus {
 }
 
 @media (max-width: 900px) {
+  .filelab-shell {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px 10px 20px;
+  }
+
+  .file-sidebar {
+    position: static;
+    height: auto;
+    min-height: auto;
+  }
+
   .workspace-search-controls {
     grid-template-columns: minmax(0, 1fr) minmax(120px, 0.5fr);
   }
