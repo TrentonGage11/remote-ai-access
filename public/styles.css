@@ -213,14 +213,15 @@ body.command-palette-open { overflow: hidden; }
 .compare-result pre { max-height: 420px; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .command-palette-result small { color: var(--muted); }
 
-.mission-shell { max-width: 1280px; }
+.mission-shell { max-width: 1280px; overflow-x: clip; }
 .mission-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
-.mission-panel { padding: 1.1rem; }
+.mission-grid > *, .mission-panel { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.mission-panel { padding: 1.1rem; overflow: hidden; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .85rem; }
 .panel-heading h2 { margin: .15rem 0 0; }
 .eyebrow { margin: 0; color: var(--accent); font-size: .72rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
 .mission-list { display: grid; gap: .55rem; }
-.mission-item { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 86%, var(--accent) 14%); }
+.mission-item { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-width: 0; max-width: 100%; overflow: hidden; padding: .75rem; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 86%, var(--accent) 14%); }
 .mission-item > div { min-width: 0; flex: 1; }
 .mission-item strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mission-item p { margin: .2rem 0 0; color: var(--muted); font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
