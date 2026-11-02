@@ -166,11 +166,16 @@ function parseSource(source, extension) {
 function classifyDependency(source, filePath) {
   const value = String(source || "").trim();
   if (!value) return null;
-  if (/^(?:https?:|data:|node:)/i.test(value)) return { source: value, kind: "external" };
-  if (value.startsWith(".") || value.startsWith("/")) {
+  if (/^node:/i.test(value)) return { source: value, kind: "builtin", packageName: value.slice(5) };
+  if (/^(?:https?:|data:)/i.test(value)) return { source: value, kind: "external" };
+  if (value.startsWith(".") && [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(path.posix.extname(filePath))) {
     const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(filePath), value));
-    return { source: value, kind: "relative", resolvedPath: resolved.replace(/^\.\//, "") };
+    if (!resolved.startsWith("..") && !resolved.startsWith("/")) {
+      return { source: value, kind: "relative", resolvedPath: resolved.replace(/^\.\//, "") };
+    }
+    return { source: value, kind: "relative" };
   }
+  if (value.startsWith(".") || value.startsWith("/")) return { source: value, kind: "relative" };
   const packageName = value.startsWith("@") ? value.split("/").slice(0, 2).join("/") : value.split("/")[0];
   return { source: value, kind: BUILTIN_MODULES.has(packageName) ? "builtin" : "package", packageName };
 }

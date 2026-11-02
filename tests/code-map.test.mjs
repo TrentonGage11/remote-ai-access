@@ -68,3 +68,16 @@ test("code map reports import lines accurately and includes export-star dependen
     { source: "./ns.js", line: 4 }
   ]);
 });
+
+test("code map bounds dependency edge resolution to the scanned root", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-code-map-"));
+  await fsp.mkdir(path.join(root, "src", "deep"), { recursive: true });
+  await fsp.writeFile(path.join(root, "src", "deep", "main.js"), 'import bad from "../../../../etc/passwd";\nimport safe from "./safe.js";\n');
+  await fsp.writeFile(path.join(root, "src", "deep", "main.py"), "from . import thing\n");
+  const map = await buildCodeMap(root);
+  const js = map.files.find((item) => item.path.endsWith("main.js"));
+  const py = map.files.find((item) => item.path.endsWith("main.py"));
+  assert.equal(js.dependencyEdges.find((item) => item.source.includes("etc"))?.resolvedPath, undefined);
+  assert.equal(js.dependencyEdges.find((item) => item.source === "./safe.js")?.resolvedPath, "src/deep/safe.js");
+  assert.equal(py.dependencyEdges[0].resolvedPath, undefined);
+});

@@ -2059,12 +2059,16 @@ async function pruneUsageLedger() {
   const raw = await fsp.readFile(usageLedgerPath, "utf8").catch((error) => error?.code === "ENOENT" ? "" : Promise.reject(error));
   if (!raw) return;
   const cutoffMs = Date.now() - (usageRetentionDays * 24 * 60 * 60 * 1000);
+  const monthStart = new Date();
+  monthStart.setUTCDate(1);
+  monthStart.setUTCHours(0, 0, 0, 0);
+  const monthStartMs = monthStart.getTime();
   const kept = [];
   for (const line of raw.split("\n").map((item) => item.trim()).filter(Boolean)) {
     try {
       const parsed = JSON.parse(line);
       const timestamp = Number(new Date(parsed?.timestamp || 0).getTime() || 0);
-      if (!timestamp || timestamp >= cutoffMs) kept.push(line);
+      if (!timestamp || timestamp >= cutoffMs) kept.push({ line, timestamp });
     } catch {
       // Drop malformed usage records during compaction.
     }
@@ -2072,13 +2076,16 @@ async function pruneUsageLedger() {
   let bytes = 0;
   const bounded = [];
   for (let index = kept.length - 1; index >= 0; index -= 1) {
-    const line = kept[index];
-    bytes += Buffer.byteLength(line, "utf8") + 1;
-    if (bytes > usageLedgerMaxBytes) break;
-    bounded.push(line);
+    const entry = kept[index];
+    const entryBytes = Buffer.byteLength(entry.line, "utf8") + 1;
+    if (entry.timestamp < monthStartMs && bytes + entryBytes > usageLedgerMaxBytes) break;
+    bytes += entryBytes;
+    bounded.push(entry.line);
   }
   bounded.reverse();
-  await fsp.writeFile(usageLedgerPath, bounded.length ? `${bounded.join("\n")}\n` : "", { encoding: "utf8", mode: 0o600 });
+  const temporaryPath = `${usageLedgerPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  await fsp.writeFile(temporaryPath, bounded.length ? `${bounded.join("\n")}\n` : "", { encoding: "utf8", mode: 0o600 });
+  await fsp.rename(temporaryPath, usageLedgerPath);
 }
 
 function appendUsageLedger(entry) {
@@ -5966,7 +5973,9 @@ async function requestUserInput(req, args = {}) {
     answeredAt: null
   };
   job.question = question;
-  recordChatJobEvent(job, "needs-input", { questionId: question.id, prompt, choices });
+  recordChatJobEvent(job, "needs-input", {
+    questionId: question.id, prompt, choices, template, title, details
+  });
   await createNotification(req, `Agent question: ${prompt}`, "warning", {
     kind: "user-question",
     jobId,

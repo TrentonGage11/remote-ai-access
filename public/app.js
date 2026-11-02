@@ -3876,7 +3876,10 @@ async function pollChatJob(jobId, timeoutMs = 18 * 60 * 1000) {
         questionId: job.question.id,
         clientChatId: job.recovery?.clientChatId || getActiveChat().id,
         prompt: job.question.prompt,
-        choices: job.question.choices || []
+        choices: job.question.choices || [],
+        template: job.question.template || "question",
+        title: job.question.title || "Assistant needs your input",
+        details: job.question.details || ""
       });
       renderMessages();
       statusEl.textContent = "The agent is waiting for your answer in the chat.";
