@@ -213,6 +213,35 @@ body.command-palette-open { overflow: hidden; }
 .compare-result pre { max-height: 420px; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .command-palette-result small { color: var(--muted); }
 
+.mission-shell { max-width: 1280px; }
+.mission-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+.mission-panel { padding: 1.1rem; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .85rem; }
+.panel-heading h2 { margin: .15rem 0 0; }
+.eyebrow { margin: 0; color: var(--accent); font-size: .72rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.mission-list { display: grid; gap: .55rem; }
+.mission-item { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 86%, var(--accent) 14%); }
+.mission-item > div { min-width: 0; flex: 1; }
+.mission-item strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-item p { margin: .2rem 0 0; color: var(--muted); font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-item small { color: var(--muted); white-space: nowrap; }
+.mission-badge { padding: .2rem .5rem; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .72rem; white-space: nowrap; }
+.mission-badge.warning { color: #b65d23; border-color: #d89562; }
+.mission-empty { padding: 1rem; color: var(--muted); text-align: center; border: 1px dashed var(--line); border-radius: 10px; }
+.mission-stats, .mission-usage { display: flex; flex-wrap: wrap; gap: .7rem; margin-bottom: .8rem; color: var(--muted); font-size: .84rem; }
+.mission-usage { gap: 1rem; margin: 0; }
+.mission-usage > div { min-width: 150px; display: grid; gap: .15rem; padding: .85rem; border: 1px solid var(--line); border-radius: 10px; }
+.mission-usage strong { font-size: 1.35rem; color: var(--ink); }
+.mission-usage span { color: var(--muted); font-size: .8rem; }
+.btn-small { padding: .35rem .55rem; font-size: .78rem; }
+.mission-dialog { width: min(560px, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); padding: 1.2rem; }
+.mission-dialog::backdrop { background: rgba(3, 12, 8, .65); backdrop-filter: blur(4px); }
+.mission-dialog form { display: grid; gap: .85rem; }
+.mission-dialog label { display: grid; gap: .35rem; color: var(--muted); font-size: .85rem; }
+.mission-dialog input, .mission-dialog textarea, .mission-dialog select { width: 100%; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: .35rem; }
+@media (max-width: 800px) { .mission-grid { grid-template-columns: 1fr; } .mission-item { align-items: flex-start; flex-wrap: wrap; } }
+
 .notification-questions { display: grid; gap: 10px; }
 .notification-question { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 82%, transparent); }
 .notification-question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>Mission Control | Remote AI Access</title>
+  <link rel="stylesheet" href="styles.css?v=20261102a" />
+</head>
+<body>
+  <main class="docs-shell mission-shell">
+    <section class="card reveal">
+      <div class="topbar">
+        <div><p class="eyebrow">Optional orchestration mode</p><h1>Mission Control</h1><p id="missionSummary">Organize goals, tasks, agents, approvals, and outcomes from one workspace.</p></div>
+        <div class="top-actions"><a class="btn btn-soft" href="index.html">Chat</a><a class="btn btn-soft" href="design.html">Design Lab</a><a class="btn btn-soft" href="filelab.html">File Lab</a><button id="refreshBtn" class="btn" type="button">Refresh</button><button id="themeToggle" class="btn btn-soft" type="button">Dark mode</button></div>
+      </div>
+    </section>
+
+    <section class="mission-grid">
+      <article class="card mission-panel mission-goals"><div class="panel-heading"><div><p class="eyebrow">Direction</p><h2>Goals & projects</h2></div><button id="newGoalBtn" class="btn" type="button">New goal</button></div><div id="goalList" class="mission-list"></div></article>
+      <article class="card mission-panel"><div class="panel-heading"><div><p class="eyebrow">Execution</p><h2>Task board</h2></div><button id="newTaskBtn" class="btn" type="button">New task</button></div><div class="mission-stats" id="taskStats"></div><div id="taskList" class="mission-list"></div></article>
+    </section>
+
+    <section class="mission-grid">
+      <article class="card mission-panel"><div class="panel-heading"><div><p class="eyebrow">Live system</p><h2>Agents & queue</h2></div><a class="btn btn-soft" href="operations.html">Resources</a></div><div id="agentList" class="mission-list"></div></article>
+      <article class="card mission-panel"><div class="panel-heading"><div><p class="eyebrow">Governance</p><h2>Approvals & notifications</h2></div><a class="btn btn-soft" href="notifications.html">Open inbox</a></div><div id="approvalList" class="mission-list"></div></article>
+    </section>
+
+    <section class="card mission-panel"><div class="panel-heading"><div><p class="eyebrow">Provider telemetry</p><h2>Usage snapshot</h2></div><a class="btn btn-soft" href="usage.html">Full usage</a></div><div id="usageSummary" class="mission-usage"></div></section>
+  </main>
+  <dialog id="goalDialog" class="mission-dialog"><form method="dialog" id="goalForm"><h2>New goal</h2><label>Goal name<input id="goalName" required maxlength="120" /></label><label>Outcome<textarea id="goalOutcome" rows="4" maxlength="1000"></textarea></label><div class="dialog-actions"><button class="btn btn-soft" value="cancel">Cancel</button><button class="btn" value="default">Save goal</button></div></form></dialog>
+  <dialog id="taskDialog" class="mission-dialog"><form method="dialog" id="taskForm"><h2>New task</h2><label>Task title<input id="taskTitle" required maxlength="140" /></label><label>Goal<select id="taskGoal"></select></label><label>Assigned role<select id="taskRole"><option>researcher</option><option>engineer</option><option>reviewer</option><option>manager</option></select></label><label>Prompt<textarea id="taskPrompt" rows="6" required maxlength="8000"></textarea></label><div class="dialog-actions"><button class="btn btn-soft" value="cancel">Cancel</button><button class="btn" value="default">Create task</button></div></form></dialog>
+  <script src="api-auth.js"></script><script type="module" src="mission-control.js?v=20261102a"></script>
+</body>
+</html>

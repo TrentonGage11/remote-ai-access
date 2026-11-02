@@ -144,6 +144,7 @@ const COMMAND_PALETTE_COMMANDS = [
   { title: "Focus message composer", hint: "Chat", keywords: "write prompt message", run: () => promptEl.focus() },
   { title: "Toggle Agent Tools", hint: "Chat", keywords: "agent tools mode", run: () => { agentModeToggleEl.click(); agentModeToggleEl.focus(); } },
   { title: "Open File Lab", hint: "Workspace", keywords: "files editor bundles code map", href: "filelab.html" },
+  { title: "Open Mission Control", hint: "Workspace", keywords: "goals tasks agents orchestration paperclip", href: "mission-control.html" },
   { title: "Open Git Changes", hint: "Workspace", keywords: "git diff commit branch", href: "git-change-center.html" },
   { title: "Open Agent Operations", hint: "Workspace", keywords: "queue subagents resources recipes", href: "operations.html" },
   { title: "Open Notifications", hint: "Workspace", keywords: "questions approvals alerts", href: "notifications.html" },
@@ -767,6 +768,21 @@ function restoreOfflineDraft() {
   if (value && promptEl && !promptEl.value) {
     promptEl.value = value;
     statusEl.textContent = navigator.onLine ? "Recovered an unsent draft from this workspace." : "Offline draft recovered; reconnect before sending.";
+  }
+}
+
+function loadMissionTaskPrompt() {
+  const taskId = new URLSearchParams(window.location.search).get("missionTask");
+  if (!taskId || !promptEl || promptEl.value.trim()) return;
+  try {
+    const missionState = JSON.parse(localStorage.getItem("raa-mission-control-v1") || "{}");
+    const task = Array.isArray(missionState.tasks) ? missionState.tasks.find((item) => item?.id === taskId) : null;
+    if (!task?.prompt) return;
+    promptEl.value = String(task.prompt).slice(0, 50_000);
+    saveOfflineDraft();
+    statusEl.textContent = `Loaded Mission Control task: ${task.title || taskId}`;
+  } catch {
+    // Mission Control state is optional; a malformed local entry must not affect chat startup.
   }
 }
 
@@ -4683,6 +4699,7 @@ await loadConfig();
 await loadModelCatalog();
 await loadWorkspaceInfo();
 restoreOfflineDraft();
+loadMissionTaskPrompt();
 updateOfflineControls();
 saveState();
 renderAll();

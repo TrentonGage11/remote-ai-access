@@ -1,0 +1,40 @@
+const $ = (id) => document.getElementById(id);
+const STORE_KEY = "raa-mission-control-v1";
+let state = loadState();
+
+function loadState() { try { const value = JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); return { goals: Array.isArray(value.goals) ? value.goals : [], tasks: Array.isArray(value.tasks) ? value.tasks : [] }; } catch { return { goals: [], tasks: [] }; } }
+function saveState() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+function esc(value) { const node = document.createElement("span"); node.textContent = String(value ?? ""); return node.innerHTML; }
+function relativeTime(value) { const timestamp = Date.parse(value || ""); if (!Number.isFinite(timestamp)) return "unknown"; const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000)); return minutes < 1 ? "just now" : `${minutes}m ago`; }
+async function api(path) { const response = await fetch(path, { cache: "no-store" }); const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data; }
+async function refresh() {
+  const [jobs, schedules, subagents, usage, notifications] = await Promise.all([
+    api("/api/chat/jobs?limit=50"), api("/api/chat/recipe-schedules"), api("/api/chat/subagents"), api("/api/usage?period=month"), api("/api/notifications?limit=20")
+  ]);
+  renderGoals();
+  renderTasks(jobs.jobs || [], schedules.schedules || []);
+  renderAgents(subagents.jobs || []);
+  renderApprovals(notifications.notifications || [], subagents.jobs || []);
+  renderUsage(usage);
+  $("missionSummary").textContent = `${state.goals.length} goal${state.goals.length === 1 ? "" : "s"} · ${state.tasks.length} local task${state.tasks.length === 1 ? "" : "s"} · refreshed ${new Date().toLocaleTimeString()}`;
+}
+function renderGoals() {
+  $("goalList").innerHTML = state.goals.length ? state.goals.map((goal) => `<div class="mission-item"><div><strong>${esc(goal.name)}</strong><p>${esc(goal.outcome || "No outcome defined")}</p></div><small>${state.tasks.filter((task) => task.goalId === goal.id).length} tasks</small></div>`).join("") : `<div class="mission-empty">Create a goal to give agent work a shared direction.</div>`;
+}
+function renderTasks(jobs, schedules) {
+  const serverItems = [...jobs.map((job) => ({ title: job.requestBody?.messages?.[0]?.content || job.id, status: job.status, meta: `job · ${relativeTime(job.updatedAt || job.createdAt)}` })), ...schedules.map((schedule) => ({ title: schedule.name, status: schedule.enabled ? "scheduled" : "paused", meta: `recipe · ${schedule.kind}` }))];
+  const localItems = state.tasks.map((task) => `<div class="mission-item"><div><strong>${esc(task.title)}</strong><p>${esc(task.role)} · ${esc(task.goalName || "Unassigned")}</p></div><span class="mission-badge">${esc(task.status)}</span><a class="btn btn-soft btn-small" href="index.html?missionTask=${encodeURIComponent(task.id)}">Open chat</a></div>`).join("");
+  const remoteItems = serverItems.slice(0, 12).map((item) => `<div class="mission-item"><div><strong>${esc(String(item.title).slice(0, 120))}</strong><p>${esc(item.meta)}</p></div><span class="mission-badge">${esc(item.status)}</span></div>`).join("");
+  $("taskStats").innerHTML = `<span>${state.tasks.length} planned</span><span>${jobs.filter((job) => ["running", "starting"].includes(job.status)).length} running</span><span>${schedules.filter((item) => item.enabled).length} scheduled</span>`;
+  $("taskList").innerHTML = localItems + remoteItems || `<div class="mission-empty">No tasks yet.</div>`;
+}
+function renderAgents(jobs) { $("agentList").innerHTML = jobs.length ? jobs.slice(0, 12).map((job) => `<div class="mission-item"><div><strong>${esc(job.role || "agent")}</strong><p>${esc(job.task || job.id)}</p></div><span class="mission-badge">${esc(job.status)}</span></div>`).join("") : `<div class="mission-empty">No child agents are active.</div>`; }
+function renderApprovals(notifications, subagents) { const pending = subagents.filter((job) => job.status === "awaiting_approval"); const notices = notifications.slice(0, 8); $("approvalList").innerHTML = pending.map((job) => `<div class="mission-item"><div><strong>Coding approval</strong><p>${esc(job.task || job.id)}</p></div><span class="mission-badge warning">pending</span></div>`).join("") + notices.map((item) => `<div class="mission-item"><div><strong>${esc(item.level || "notice")}</strong><p>${esc(item.message)}</p></div><small>${relativeTime(item.timestamp)}</small></div>`).join("") || `<div class="mission-empty">No pending approvals or recent notifications.</div>`; }
+function renderUsage(data) { const totals = data.totals || {}; $("usageSummary").innerHTML = `<div><strong>${Number(totals.totalTokens || 0).toLocaleString()}</strong><span>tokens this period</span></div><div><strong>$${Number(totals.estimatedCostUsd || 0).toFixed(2)}</strong><span>estimated cost</span></div><div><strong>${Number(totals.requests || 0).toLocaleString()}</strong><span>requests</span></div>`; }
+function openGoalDialog() { $("goalDialog").showModal(); $("goalName").focus(); }
+function openTaskDialog() { $("taskGoal").innerHTML = `<option value="">Unassigned</option>` + state.goals.map((goal) => `<option value="${esc(goal.id)}">${esc(goal.name)}</option>`).join(""); $("taskDialog").showModal(); $("taskTitle").focus(); }
+$("newGoalBtn").addEventListener("click", openGoalDialog); $("newTaskBtn").addEventListener("click", openTaskDialog); $("refreshBtn").addEventListener("click", () => refresh().catch((error) => { $("missionSummary").textContent = error.message; }));
+$("goalForm").addEventListener("submit", (event) => { event.preventDefault(); state.goals.unshift({ id: `goal-${Date.now()}`, name: $("goalName").value.trim(), outcome: $("goalOutcome").value.trim(), createdAt: new Date().toISOString() }); saveState(); $("goalDialog").close(); refresh(); });
+$("taskForm").addEventListener("submit", (event) => { event.preventDefault(); const goal = state.goals.find((item) => item.id === $("taskGoal").value); state.tasks.unshift({ id: `task-${Date.now()}`, title: $("taskTitle").value.trim(), prompt: $("taskPrompt").value.trim(), role: $("taskRole").value, goalId: goal?.id || "", goalName: goal?.name || "", status: "planned", createdAt: new Date().toISOString() }); saveState(); $("taskDialog").close(); refresh(); });
+$("themeToggle").addEventListener("click", () => { const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = next; localStorage.setItem("remote-ai-access-theme", next); }); document.documentElement.dataset.theme = localStorage.getItem("remote-ai-access-theme") || "light";
+refresh().catch((error) => { $("missionSummary").textContent = `Unable to load Mission Control: ${error.message}`; }); setInterval(() => refresh().catch(() => {}), 15000);
