@@ -187,6 +187,25 @@ Paperclip server.
 - Optional adapter boundary for Paperclip or other external orchestration systems later
 - Preserve RAA's workspace ownership, explicit approvals, bounded tools, and no-automatic-commit guardrails
 
+### Reverse Engineering & Evidence Lab (REA)
+
+Status: planned; optional REA-inspired analysis capability
+
+Add a bounded reverse-engineering workbench for understanding applications,
+websites, binaries, model artifacts, and runtime behavior. REA is a strong
+candidate integration because it exposes local MCP workflows, evidence-backed
+findings, application/binary analysis, and RL-environment generation rather
+than only returning an opaque answer. See the [REA repository](https://github.com/morluto/rea).
+
+- Optional REA/MCP adapter behind explicit workspace enablement
+- Static JavaScript/Electron, .NET, APK, binary, model-artifact, and website analysis where the required local tools exist
+- Evidence bundles containing observations, limitations, hashes, and source locations
+- Reviewable investigation sessions linked to Chat, Mission Control, File Lab, and Git Change Center
+- Snapshot/import support for repeatable analysis without silently running unknown targets
+- Sandboxed runtime capture with explicit approvals, bounded duration, filesystem scope, and network policy
+- Optional RL-environment export for evaluation and training workflows
+- Keep provider/runtime installation separate from the core service; review REA and dependency licenses before offering hosted commercial analysis
+
 ## Related Platform Work
 
 - Bounded research, review, image, and approval-gated coding subagents are implemented with workspace-scoped operations, role/parent tool intersection, explicit file/directory write scopes, usage/evidence results, active cancellation, and selective artifact/context acceptance. Accepted coding artifacts hand off to Git Change Center for explicit review.
