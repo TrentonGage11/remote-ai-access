@@ -170,7 +170,7 @@ Views, downloads, last access, expiration warnings, revocation, and one-click ex
 
 ### Agent Organization / Mission Control
 
-Status: planned; optional Paperclip-inspired orchestration mode
+Status: partial; optional Paperclip-inspired orchestration mode with server-backed goals and tasks
 
 Provide a separate page for organizing ongoing work across multiple agents without
 changing the normal Chat, Design Lab, or File Lab workflows. The first version
@@ -186,10 +186,11 @@ Paperclip server.
 - Links back into Chat, Design Lab, File Lab, and Git Change Center
 - Optional adapter boundary for Paperclip or other external orchestration systems later
 - Preserve RAA's workspace ownership, explicit approvals, bounded tools, and no-automatic-commit guardrails
+- **Implemented foundation:** server-backed goal/task persistence, workspace ownership filtering, audit events, and responsive Mission Control UI. Agent registry, task threads, heartbeat/delegation, and richer budget controls remain follow-up work.
 
 ### Reverse Engineering & Evidence Lab (REA)
 
-Status: planned; optional REA-inspired analysis capability
+Status: partial; provider registry and retention-aware evidence foundation
 
 Add a bounded reverse-engineering workbench for understanding applications,
 websites, binaries, model artifacts, and runtime behavior. REA is a strong
@@ -205,18 +206,19 @@ than only returning an opaque answer. See the [REA repository](https://github.co
 - Sandboxed runtime capture with explicit approvals, bounded duration, filesystem scope, and network policy
 - Optional RL-environment export for evaluation and training workflows
 - Keep provider/runtime installation separate from the core service; review REA and dependency licenses before offering hosted commercial analysis
+- **Implemented foundation:** `/api/analysis/providers` advertises bounded optional adapters for REA, Code Map, and planned GPU providers without downloading or executing third-party runtimes.
 
 ## Related Platform Work
 
 - Bounded research, review, image, and approval-gated coding subagents are implemented with workspace-scoped operations, role/parent tool intersection, explicit file/directory write scopes, usage/evidence results, active cancellation, and selective artifact/context acceptance. Accepted coding artifacts hand off to Git Change Center for explicit review.
 - Declarative deployment preview, action-bound one-time approvals, and root-owned static activation/rollback are deployed and verified in production. Activation uses immutable releases, fixed Apache templates, a root-owned registry, SPKI-pinned health checks, and automatic failure restoration. Next add similarly bounded Node services; do not grant agents unrestricted SSH or Cloudflare credentials. See [AGENT_DEPLOYMENT_PROFILE.md](AGENT_DEPLOYMENT_PROFILE.md).
 - Queue state and Saved Recipe schedules are durable across service restarts.
-- Retention controls now cover audit logs, workspace backups, usage ledgers, and queue results; activity and exported-evidence retention remain follow-up work.
+- Retention controls cover audit logs, workspace backups, usage ledgers, queue results, activity timelines, and exported evidence. Configure `ACTIVITY_RETENTION_DAYS` and `EVIDENCE_RETENTION_DAYS` alongside the existing audit/usage settings.
 
 ## Recommended follow-on order
 
-1. Prototype the optional Agent Organization / Mission Control page on top of existing RAA primitives.
+1. Add richer Mission Control agent registry, task threads, and heartbeat/delegation controls.
 2. Add parser-specific code-map edges or a full Tree-sitter index where the dependency cost is justified.
-3. Add bounded Node-service deployment support through the privileged helper.
-4. Finish retention controls for activity and exported evidence.
+3. Add bounded Node-service deployment support through the privileged helper when the physical server/SaaS work begins.
+4. Add the optional REA execution adapter and reviewable evidence sessions behind explicit approvals.
 5. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.

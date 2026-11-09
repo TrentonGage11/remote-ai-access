@@ -99,10 +99,11 @@ function parseSource(source, extension) {
   };
 
   if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension)) {
+    let parsedAst = null;
     if (rawSource.length <= 128 * 1024) {
       try {
-        parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
-        parser = "typescript-estree-validated-regex-index";
+        parsedAst = parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
+        parser = "typescript-estree";
       } catch {
         parser = "bounded-js-imports";
       }
@@ -134,6 +135,28 @@ function parseSource(source, extension) {
     for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
     for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
     for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
+    if (parsedAst) {
+      const addAstImport = (sourceNode, node) => {
+        const sourceName = String(sourceNode?.value || "").slice(0, 300);
+        const line = Number(node?.loc?.start?.line || 1);
+        if (!sourceName || dependencies.includes(sourceName) || imports.length >= 500) return;
+        imports.push({ source: sourceName, line });
+        dependencies.push(sourceName);
+      };
+      const visit = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (node.type === "ImportDeclaration") addAstImport(node.source, node);
+        if ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source) addAstImport(node.source, node);
+        if (node.type === "ImportExpression" && node.source?.type === "Literal") addAstImport(node.source, node);
+        if (node.type === "CallExpression" && node.callee?.type === "Identifier" && node.callee.name === "require" && node.arguments?.[0]?.type === "Literal") addAstImport(node.arguments[0], node);
+        for (const [key, value] of Object.entries(node)) {
+          if (key === "parent" || key === "tokens" || key === "comments") continue;
+          if (Array.isArray(value)) value.forEach(visit);
+          else if (value && typeof value === "object") visit(value);
+        }
+      };
+      visit(parsedAst);
+    }
     for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?\s+from\s+|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
@@ -160,7 +183,15 @@ function parseSource(source, extension) {
       if (sourceName && sourceName !== "(") { const item = { source: sourceName, line: index + 1 }; imports.push(item); dependencies.push(sourceName); }
     });
   }
-  return { parser, symbols: symbols.slice(0, 500), imports: imports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
+  const uniqueImports = [];
+  const importKeys = new Set();
+  for (const item of imports) {
+    const key = `${item.source}\0${item.line}`;
+    if (importKeys.has(key)) continue;
+    importKeys.add(key);
+    uniqueImports.push(item);
+  }
+  return { parser, symbols: symbols.slice(0, 500), imports: uniqueImports.slice(0, 500), dependencies: [...new Set(dependencies)].slice(0, 500) };
 }
 
 function classifyDependency(source, filePath) {

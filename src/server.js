@@ -111,6 +111,7 @@ import { extractGeneratedImage, normalizeImageRequest, parseWikimediaImageResult
 import { buildWorkspaceActivityTimeline } from "./workspace-activity.js";
 import { buildCodeMap, codeMapSummary, selectRelevantCodeMapEntries } from "./code-map.js";
 import { collectSubagentArtifacts, extractSubagentContextProposals, mergeSubagentAcceptance } from "./subagent-results.js";
+import { listAnalysisProviders } from "./analysis-providers.js";
 import { createReviewWorkflow, recordReviewStage } from "./review-workflow.js";
 import { runTddRepairLoop } from "./tdd-runner.js";
 import { approveTddCommit } from "./tdd-workflow.js";
@@ -192,6 +193,7 @@ const deploymentAllowedEnvironmentNames = String(process.env.DEPLOYMENT_ALLOWED_
   .filter(Boolean);
 const deploymentPreviewPort = Math.max(1024, Math.min(65535, Number(process.env.DEPLOYMENT_PREVIEW_PORT || 8900)));
 const deploymentApprovalDbPath = path.resolve(process.env.DEPLOYMENT_APPROVAL_DB_PATH || path.join(sandboxBaseRoot, "_admin", "deployment-approvals.json"));
+const missionControlDbPath = path.resolve(process.env.MISSION_CONTROL_DB_PATH || path.join(sandboxBaseRoot, "_admin", "mission-control.json"));
 const deploymentHelperSocketPath = String(process.env.DEPLOYMENT_HELPER_SOCKET_PATH || "/run/raa-deploy/helper.sock").trim();
 const deploymentHelperTimeoutMs = Math.max(5_000, Math.min(120_000, Number(process.env.DEPLOYMENT_HELPER_TIMEOUT_MS || 30_000)));
 
@@ -331,6 +333,7 @@ let deploymentApprovalMutationQueue = Promise.resolve();
 let deploymentActivationQueue = Promise.resolve();
 let usageLedgerWriteQueue = Promise.resolve();
 let chatJobPersistenceWriteQueue = Promise.resolve();
+let missionControlWriteQueue = Promise.resolve();
 let chatJobPersistenceTimer = null;
 let agentRecipeScheduleSaveQueue = Promise.resolve();
 
@@ -384,6 +387,8 @@ const runtimeMetricHistoryLimit = Math.max(10, Math.min(1440, Number(process.env
 const auditLogMaxBytes = Math.max(128 * 1024, Math.min(64 * 1024 * 1024, Number(process.env.AUDIT_LOG_MAX_BYTES || 8 * 1024 * 1024)));
 const auditRetentionDays = Math.max(1, Math.min(365, Number(process.env.AUDIT_RETENTION_DAYS || 14)));
 const auditRetentionPruneIntervalMs = Math.max(30_000, Math.min(60 * 60 * 1000, Number(process.env.AUDIT_RETENTION_PRUNE_INTERVAL_MS || 5 * 60 * 1000)));
+const activityRetentionDays = Math.max(1, Math.min(3650, Number(process.env.ACTIVITY_RETENTION_DAYS || auditRetentionDays)));
+const evidenceRetentionDays = Math.max(1, Math.min(3650, Number(process.env.EVIDENCE_RETENTION_DAYS || activityRetentionDays)));
 const githubPat = String(process.env.GITHUB_PAT || process.env.GITHUB_TOKEN || "").trim();
 const xaiApiKey = String(process.env.XAI_API_KEY || "").trim();
 const xaiApiBaseUrl = String(process.env.XAI_API_BASE_URL || "https://api.x.ai/v1").trim().replace(/\/+$/, "");
@@ -1351,6 +1356,56 @@ function writeFileShareDb(db) {
   });
   fileShareWriteQueue = operation.catch(() => {});
   return operation;
+}
+
+async function readMissionControlDb() {
+  try {
+    const parsed = JSON.parse(await fsp.readFile(missionControlDbPath, "utf8"));
+    return {
+      goals: Array.isArray(parsed?.goals) ? parsed.goals : [],
+      tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : []
+    };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { goals: [], tasks: [] };
+    throw error;
+  }
+}
+
+function writeMissionControlDb(db) {
+  const operation = missionControlWriteQueue.then(() => persistMissionControlDb(db));
+  missionControlWriteQueue = operation.catch(() => {});
+  return operation;
+}
+
+async function persistMissionControlDb(db) {
+    await fsp.mkdir(path.dirname(missionControlDbPath), { recursive: true });
+    const tempPath = `${missionControlDbPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
+    await fsp.writeFile(tempPath, `${JSON.stringify(db, null, 2)}\n`, { mode: 0o600 });
+    await fsp.rename(tempPath, missionControlDbPath);
+}
+
+function mutateMissionControlDb(mutator) {
+  const operation = missionControlWriteQueue.then(async () => {
+    const db = await readMissionControlDb();
+    const result = await mutator(db);
+    await persistMissionControlDb(db);
+    return result;
+  });
+  missionControlWriteQueue = operation.catch(() => {});
+  return operation;
+}
+
+function missionControlOwner(req) {
+  return requestOwnerSub(req) || (oidcWorkspaceOwnershipEnabled ? "" : null);
+}
+
+function missionControlVisible(req, item, workspaceCode) {
+  return item?.workspaceCode === workspaceCode && resourceOwnerAllowed(req, item);
+}
+
+function publicMissionControlItem(item) {
+  const { ownerSub: _ownerSub, workspaceCode: _workspaceCode, ...publicItem } = item;
+  return publicItem;
 }
 
 function publicFileShareRecord(share) {
@@ -7231,6 +7286,14 @@ function subagentParentId(req) {
 }
 
 function publicSubagentJob(job) {
+  const evidenceCutoff = Date.now() - evidenceRetentionDays * 24 * 60 * 60 * 1000;
+  const retainedEvents = (Array.isArray(job.events) ? job.events : []).filter((event) => {
+    const timestamp = Date.parse(event?.timestamp || "");
+    return !Number.isFinite(timestamp) || timestamp >= evidenceCutoff;
+  });
+  const retainedResult = job.status === "completed" && job.result
+    ? { ...job.result, evidence: Array.isArray(job.result.evidence) ? job.result.evidence.slice(-20) : [] }
+    : null;
   return {
     id: job.id,
     parentId: job.parentId,
@@ -7248,9 +7311,9 @@ function publicSubagentJob(job) {
     createdAt: job.createdAt,
     startedAt: job.startedAt,
     completedAt: job.completedAt,
-    events: job.events,
+    events: retainedEvents,
     acceptance: job.acceptance || { artifacts: {}, context: {}, updatedAt: null },
-    result: job.status === "completed" ? job.result : null,
+    result: retainedResult,
     error: ["failed", "cancelled"].includes(job.status) ? job.error : null
   };
 }
@@ -10182,13 +10245,114 @@ app.get("/api/chat/jobs", async (req, res) => {
   });
 });
 
+app.get("/api/mission-control", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const db = await readMissionControlDb();
+    return res.json({
+      ok: true,
+      workspaceCode,
+      goals: db.goals.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem),
+      tasks: db.tasks.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem)
+    });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to read Mission Control") });
+  }
+});
+
+app.post("/api/mission-control/goals", async (req, res) => {
+  try {
+    const name = String(req.body?.name || "").trim().slice(0, 160);
+    const outcome = String(req.body?.outcome || "").trim().slice(0, 4000);
+    if (!name) return res.status(400).json({ error: "goal name is required" });
+    const workspaceCode = getWorkspaceContext().code;
+    const item = { id: `goal-${Date.now()}-${randomBytes(4).toString("hex")}`, name, outcome, status: "active", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), workspaceCode, ownerSub: missionControlOwner(req) };
+    await mutateMissionControlDb((db) => { db.goals.unshift(item); });
+    await appendAuditLog(req, "mission-control-goal-create", { id: item.id, name });
+    return res.status(201).json({ ok: true, goal: publicMissionControlItem(item) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to create goal") });
+  }
+});
+
+app.post("/api/mission-control/tasks", async (req, res) => {
+  try {
+    const title = String(req.body?.title || "").trim().slice(0, 200);
+    const prompt = String(req.body?.prompt || "").trim().slice(0, 12_000);
+    const role = String(req.body?.role || "engineer").trim().slice(0, 80) || "engineer";
+    const goalId = String(req.body?.goalId || "").trim().slice(0, 120);
+    if (!title || !prompt) return res.status(400).json({ error: "task title and prompt are required" });
+    const workspaceCode = getWorkspaceContext().code;
+    const existing = await readMissionControlDb();
+    const goal = existing.goals.find((item) => item.id === goalId && missionControlVisible(req, item, workspaceCode));
+    const item = { id: `task-${Date.now()}-${randomBytes(4).toString("hex")}`, title, prompt, role, goalId: goal?.id || "", goalName: goal?.name || "", status: "planned", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), workspaceCode, ownerSub: missionControlOwner(req) };
+    await mutateMissionControlDb((db) => { db.tasks.unshift(item); });
+    await appendAuditLog(req, "mission-control-task-create", { id: item.id, title, goalId: item.goalId || null });
+    return res.status(201).json({ ok: true, task: publicMissionControlItem(item) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to create task") });
+  }
+});
+
+app.patch("/api/mission-control/tasks/:taskId", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const db = await readMissionControlDb();
+    const item = db.tasks.find((task) => task.id === String(req.params.taskId || "") && missionControlVisible(req, task, workspaceCode));
+    if (!item) return res.status(404).json({ error: "task not found" });
+    const allowedStatuses = new Set(["planned", "ready", "running", "blocked", "completed", "cancelled"]);
+    if (req.body?.status !== undefined) {
+      const status = String(req.body.status || "").trim().toLowerCase();
+      if (!allowedStatuses.has(status)) return res.status(400).json({ error: "invalid task status" });
+      item.status = status;
+    }
+    if (req.body?.title !== undefined) item.title = String(req.body.title || "").trim().slice(0, 200) || item.title;
+    if (req.body?.prompt !== undefined) item.prompt = String(req.body.prompt || "").trim().slice(0, 12_000) || item.prompt;
+    item.updatedAt = new Date().toISOString();
+    await mutateMissionControlDb((current) => {
+      const currentItem = current.tasks.find((task) => task.id === item.id);
+      if (currentItem) Object.assign(currentItem, item);
+    });
+    await appendAuditLog(req, "mission-control-task-update", { id: item.id, status: item.status });
+    return res.json({ ok: true, task: publicMissionControlItem(item) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to update task") });
+  }
+});
+
+app.delete("/api/mission-control/tasks/:taskId", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const db = await readMissionControlDb();
+    const index = db.tasks.findIndex((task) => task.id === String(req.params.taskId || "") && missionControlVisible(req, task, workspaceCode));
+    if (index < 0) return res.status(404).json({ error: "task not found" });
+    const [removed] = db.tasks.splice(index, 1);
+    await mutateMissionControlDb((current) => {
+      const currentIndex = current.tasks.findIndex((task) => task.id === removed.id);
+      if (currentIndex >= 0) current.tasks.splice(currentIndex, 1);
+    });
+    await appendAuditLog(req, "mission-control-task-delete", { id: removed.id });
+    return res.json({ ok: true });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to delete task") });
+  }
+});
+
 app.get("/api/activity", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
+    const activityCutoff = Date.now() - activityRetentionDays * 24 * 60 * 60 * 1000;
     const audit = await readAuditEntries({ limit: 1000 });
-    audit.entries = audit.entries.filter((entry) => resourceOwnerAllowed(req, { ownerSub: entry.ownerSub }));
-    const chatJobs = [...chatJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
-    const subagentJobs = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
+    audit.entries = audit.entries.filter((entry) => {
+      const timestamp = Date.parse(entry?.timestamp || "");
+      return (!Number.isFinite(timestamp) || timestamp >= activityCutoff) && resourceOwnerAllowed(req, { ownerSub: entry.ownerSub });
+    });
+    const recentJob = (job) => {
+      const timestamp = Date.parse(job?.completedAt || job?.startedAt || job?.createdAt || "");
+      return !Number.isFinite(timestamp) || timestamp >= activityCutoff;
+    };
+    const chatJobs = [...chatJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && recentJob(job) && resourceOwnerAllowed(req, job));
+    const subagentJobs = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && recentJob(job) && resourceOwnerAllowed(req, job));
     const events = buildWorkspaceActivityTimeline({
       auditEntries: audit.entries,
       chatJobs,
@@ -10795,6 +10959,8 @@ app.get("/api/tools", (req, res) => {
     },
     retention: {
       auditDays: auditRetentionDays,
+      activityDays: activityRetentionDays,
+      evidenceDays: evidenceRetentionDays,
       usageDays: usageRetentionDays,
       usageMaxBytes: usageLedgerMaxBytes,
       chatJobsMaxAgeMs: chatJobMaxAgeMs
@@ -10949,6 +11115,10 @@ app.get("/api/tools", (req, res) => {
       { method: "POST", path: "/api/tests/run", purpose: "Run automated test profile", body: { profile: "npm-test", cwd: "project" } }
     ]
   });
+});
+
+app.get("/api/analysis/providers", (_req, res) => {
+  return res.json({ ok: true, providers: listAnalysisProviders() });
 });
 
 app.get("/api/openapi.json", (_req, res) => {
@@ -11892,7 +12062,11 @@ app.post("/api/files/bundles/export", async (req, res) => {
     const includeMetadata = Boolean(req.body?.includeMetadata || includeGitHistory);
     const metadata = includeMetadata ? {
       snapshots: await listGitSnapshots(100),
-      audit: (await readAuditEntries(200)).filter((entry) => resourceOwnerAllowed(req, { ownerSub: entry.ownerSub })),
+      audit: (await readAuditEntries(200)).filter((entry) => {
+        const timestamp = Date.parse(entry?.timestamp || "");
+        return (!Number.isFinite(timestamp) || timestamp >= Date.now() - evidenceRetentionDays * 24 * 60 * 60 * 1000)
+          && resourceOwnerAllowed(req, { ownerSub: entry.ownerSub });
+      }),
       recipes: [...agentRecipeScheduleStore.values()]
         .filter((schedule) => schedule.workspaceCode === getWorkspaceContext().code && resourceOwnerAllowed(req, schedule))
         .map(({ timer, ...schedule }) => schedule),

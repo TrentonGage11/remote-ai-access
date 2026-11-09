@@ -7,10 +7,13 @@ function saveState() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
 function esc(value) { const node = document.createElement("span"); node.textContent = String(value ?? ""); return node.innerHTML; }
 function relativeTime(value) { const timestamp = Date.parse(value || ""); if (!Number.isFinite(timestamp)) return "unknown"; const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000)); return minutes < 1 ? "just now" : `${minutes}m ago`; }
 async function api(path) { const response = await fetch(path, { cache: "no-store" }); const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data; }
+async function apiPost(path, body) { const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data; }
 async function refresh() {
-  const [jobs, schedules, subagents, usage, notifications] = await Promise.all([
-    api("/api/chat/jobs?limit=50"), api("/api/chat/recipe-schedules"), api("/api/chat/subagents"), api("/api/usage?period=month"), api("/api/notifications?limit=20")
+  const [mission, jobs, schedules, subagents, usage, notifications] = await Promise.all([
+    api("/api/mission-control"), api("/api/chat/jobs?limit=50"), api("/api/chat/recipe-schedules"), api("/api/chat/subagents"), api("/api/usage?period=month"), api("/api/notifications?limit=20")
   ]);
+  state.goals = Array.isArray(mission.goals) ? mission.goals : state.goals;
+  state.tasks = Array.isArray(mission.tasks) ? mission.tasks : state.tasks;
   renderGoals();
   renderTasks(jobs.jobs || [], schedules.schedules || []);
   renderAgents(subagents.jobs || []);
@@ -34,7 +37,7 @@ function renderUsage(data) { const totals = data.totals || {}; $("usageSummary")
 function openGoalDialog() { $("goalDialog").showModal(); $("goalName").focus(); }
 function openTaskDialog() { $("taskGoal").innerHTML = `<option value="">Unassigned</option>` + state.goals.map((goal) => `<option value="${esc(goal.id)}">${esc(goal.name)}</option>`).join(""); $("taskDialog").showModal(); $("taskTitle").focus(); }
 $("newGoalBtn").addEventListener("click", openGoalDialog); $("newTaskBtn").addEventListener("click", openTaskDialog); $("refreshBtn").addEventListener("click", () => refresh().catch((error) => { $("missionSummary").textContent = error.message; }));
-$("goalForm").addEventListener("submit", (event) => { event.preventDefault(); state.goals.unshift({ id: `goal-${Date.now()}`, name: $("goalName").value.trim(), outcome: $("goalOutcome").value.trim(), createdAt: new Date().toISOString() }); saveState(); $("goalDialog").close(); refresh(); });
-$("taskForm").addEventListener("submit", (event) => { event.preventDefault(); const goal = state.goals.find((item) => item.id === $("taskGoal").value); state.tasks.unshift({ id: `task-${Date.now()}`, title: $("taskTitle").value.trim(), prompt: $("taskPrompt").value.trim(), role: $("taskRole").value, goalId: goal?.id || "", goalName: goal?.name || "", status: "planned", createdAt: new Date().toISOString() }); saveState(); $("taskDialog").close(); refresh(); });
+$("goalForm").addEventListener("submit", async (event) => { event.preventDefault(); try { await apiPost("/api/mission-control/goals", { name: $("goalName").value.trim(), outcome: $("goalOutcome").value.trim() }); $("goalDialog").close(); await refresh(); } catch (error) { $("missionSummary").textContent = error.message; } });
+$("taskForm").addEventListener("submit", async (event) => { event.preventDefault(); try { await apiPost("/api/mission-control/tasks", { title: $("taskTitle").value.trim(), prompt: $("taskPrompt").value.trim(), role: $("taskRole").value, goalId: $("taskGoal").value }); $("taskDialog").close(); await refresh(); } catch (error) { $("missionSummary").textContent = error.message; } });
 $("themeToggle").addEventListener("click", () => { const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = next; localStorage.setItem("remote-ai-access-theme", next); }); document.documentElement.dataset.theme = localStorage.getItem("remote-ai-access-theme") || "light";
 refresh().catch((error) => { $("missionSummary").textContent = `Unable to load Mission Control: ${error.message}`; }); setInterval(() => refresh().catch(() => {}), 15000);
