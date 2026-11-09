@@ -467,6 +467,8 @@ body {
   background: rgba(255, 255, 255, 0.55);
   color: var(--ink);
   padding: 8px;
+  height: 38px;
+  box-sizing: border-box;
   min-width: 170px;
 }
 
@@ -476,15 +478,20 @@ body {
   background: rgba(255, 255, 255, 0.55);
   color: var(--ink);
   padding: 8px;
+  height: 38px;
+  box-sizing: border-box;
   min-width: 120px;
 }
 
-.model-field input[type="text"] {
+.model-field input[type="text"],
+.model-field input[type="password"] {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.55);
   color: var(--ink);
   padding: 8px;
+  height: 38px;
+  box-sizing: border-box;
   min-width: 120px;
 }
 
@@ -493,6 +500,10 @@ body {
 }
 
 [data-theme="dark"] .model-field input[type="text"] {
+  background: rgba(23, 36, 30, 0.72);
+}
+
+[data-theme="dark"] .model-field input[type="password"] {
   background: rgba(23, 36, 30, 0.72);
 }
 
