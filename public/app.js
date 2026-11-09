@@ -771,12 +771,19 @@ function restoreOfflineDraft() {
   }
 }
 
-function loadMissionTaskPrompt() {
+async function loadMissionTaskPrompt() {
   const taskId = new URLSearchParams(window.location.search).get("missionTask");
   if (!taskId || !promptEl || promptEl.value.trim()) return;
   try {
     const missionState = JSON.parse(localStorage.getItem("raa-mission-control-v1") || "{}");
-    const task = Array.isArray(missionState.tasks) ? missionState.tasks.find((item) => item?.id === taskId) : null;
+    let task = Array.isArray(missionState.tasks) ? missionState.tasks.find((item) => item?.id === taskId) : null;
+    if (!task) {
+      const response = await fetch("/api/mission-control", { cache: "no-store" });
+      if (response.ok) {
+        const data = await response.json();
+        task = Array.isArray(data.tasks) ? data.tasks.find((item) => item?.id === taskId) : null;
+      }
+    }
     if (!task?.prompt) return;
     promptEl.value = String(task.prompt).slice(0, 50_000);
     saveOfflineDraft();

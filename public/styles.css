@@ -241,7 +241,8 @@ body.command-palette-open { overflow: hidden; }
 .mission-dialog::backdrop { background: rgba(3, 12, 8, .65); backdrop-filter: blur(4px); }
 .mission-dialog form { display: grid; gap: .85rem; }
 .mission-dialog label { display: grid; gap: .35rem; color: var(--muted); font-size: .85rem; }
-.mission-dialog input, .mission-dialog textarea, .mission-dialog select { width: 100%; }
+.mission-dialog input, .mission-dialog textarea, .mission-dialog select { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); padding: .65rem .75rem; font: inherit; }
+.mission-dialog input:focus, .mission-dialog textarea:focus, .mission-dialog select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: .35rem; }
 @media (max-width: 800px) { .mission-grid { grid-template-columns: 1fr; } .mission-item { align-items: flex-start; flex-wrap: wrap; } }
 @media (max-width: 520px) { .mission-panel .panel-actions { width: 100%; justify-content: flex-start; } .mission-item select.mission-status { flex: 1 1 8rem; } }
