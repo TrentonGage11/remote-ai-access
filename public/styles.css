@@ -444,7 +444,11 @@ body {
 .workspace .topbar > .top-actions { align-items: flex-end; }
 .workspace .topbar > .top-actions > .tab-meta { align-self: center; }
 .workspace .topbar > .top-actions > .btn,
-.workspace .topbar > .top-actions > .nav-menu > summary { min-height: 38px; }
+.workspace .topbar > .top-actions > .nav-menu > summary {
+  min-height: 38px;
+  position: relative;
+  top: -3px;
+}
 
 .nav-menu { position: relative; z-index: 25; }
 .nav-menu[open] { z-index: 60; }
