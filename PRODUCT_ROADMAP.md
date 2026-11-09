@@ -170,7 +170,7 @@ Views, downloads, last access, expiration warnings, revocation, and one-click ex
 
 ### Agent Organization / Mission Control
 
-Status: partial; optional Paperclip-inspired orchestration mode with server-backed goals and tasks
+Status: partial; optional Paperclip-inspired orchestration mode with server-backed goals, tasks, and agent registry
 
 Provide a separate page for organizing ongoing work across multiple agents without
 changing the normal Chat, Design Lab, or File Lab workflows. The first version
@@ -186,7 +186,7 @@ Paperclip server.
 - Links back into Chat, Design Lab, File Lab, and Git Change Center
 - Optional adapter boundary for Paperclip or other external orchestration systems later
 - Preserve RAA's workspace ownership, explicit approvals, bounded tools, and no-automatic-commit guardrails
-- **Implemented foundation:** server-backed goal/task persistence, workspace ownership filtering, audit events, and responsive Mission Control UI. Agent registry, task threads, heartbeat/delegation, and richer budget controls remain follow-up work.
+- **Implemented foundation:** server-backed goal/task persistence, workspace ownership filtering, audit events, responsive Mission Control UI, persistent agent registry, task assignment/status controls, and explicit heartbeat updates. Task threads, heartbeat automation/delegation, and richer budget controls remain follow-up work.
 
 ### Reverse Engineering & Evidence Lab (REA)
 

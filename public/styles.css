@@ -217,6 +217,8 @@ body.command-palette-open { overflow: hidden; }
 .mission-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
 .mission-grid > *, .mission-panel { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .mission-panel { padding: 1.1rem; overflow: hidden; }
+.mission-panel .panel-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem; }
+.mission-item select.mission-status { width: auto; min-width: 7.5rem; padding: .45rem .6rem; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .85rem; }
 .panel-heading h2 { margin: .15rem 0 0; }
 .eyebrow { margin: 0; color: var(--accent); font-size: .72rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
@@ -242,6 +244,7 @@ body.command-palette-open { overflow: hidden; }
 .mission-dialog input, .mission-dialog textarea, .mission-dialog select { width: 100%; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: .35rem; }
 @media (max-width: 800px) { .mission-grid { grid-template-columns: 1fr; } .mission-item { align-items: flex-start; flex-wrap: wrap; } }
+@media (max-width: 520px) { .mission-panel .panel-actions { width: 100%; justify-content: flex-start; } .mission-item select.mission-status { flex: 1 1 8rem; } }
 
 .notification-questions { display: grid; gap: 10px; }
 .notification-question { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 82%, transparent); }

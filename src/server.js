@@ -1363,10 +1363,11 @@ async function readMissionControlDb() {
     const parsed = JSON.parse(await fsp.readFile(missionControlDbPath, "utf8"));
     return {
       goals: Array.isArray(parsed?.goals) ? parsed.goals : [],
-      tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : []
+      tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
+      agents: Array.isArray(parsed?.agents) ? parsed.agents : []
     };
   } catch (error) {
-    if (error?.code === "ENOENT") return { goals: [], tasks: [] };
+    if (error?.code === "ENOENT") return { goals: [], tasks: [], agents: [] };
     throw error;
   }
 }
@@ -10253,7 +10254,8 @@ app.get("/api/mission-control", async (req, res) => {
       ok: true,
       workspaceCode,
       goals: db.goals.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem),
-      tasks: db.tasks.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem)
+      tasks: db.tasks.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem),
+      agents: db.agents.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem)
     });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to read Mission Control") });
@@ -10281,11 +10283,13 @@ app.post("/api/mission-control/tasks", async (req, res) => {
     const prompt = String(req.body?.prompt || "").trim().slice(0, 12_000);
     const role = String(req.body?.role || "engineer").trim().slice(0, 80) || "engineer";
     const goalId = String(req.body?.goalId || "").trim().slice(0, 120);
+    const agentId = String(req.body?.agentId || "").trim().slice(0, 160);
     if (!title || !prompt) return res.status(400).json({ error: "task title and prompt are required" });
     const workspaceCode = getWorkspaceContext().code;
     const existing = await readMissionControlDb();
     const goal = existing.goals.find((item) => item.id === goalId && missionControlVisible(req, item, workspaceCode));
-    const item = { id: `task-${Date.now()}-${randomBytes(4).toString("hex")}`, title, prompt, role, goalId: goal?.id || "", goalName: goal?.name || "", status: "planned", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), workspaceCode, ownerSub: missionControlOwner(req) };
+    const agent = existing.agents.find((item) => item.id === agentId && missionControlVisible(req, item, workspaceCode));
+    const item = { id: `task-${Date.now()}-${randomBytes(4).toString("hex")}`, title, prompt, role, agentId: agent?.id || "", agentName: agent?.name || "", goalId: goal?.id || "", goalName: goal?.name || "", status: "planned", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), workspaceCode, ownerSub: missionControlOwner(req) };
     await mutateMissionControlDb((db) => { db.tasks.unshift(item); });
     await appendAuditLog(req, "mission-control-task-create", { id: item.id, title, goalId: item.goalId || null });
     return res.status(201).json({ ok: true, task: publicMissionControlItem(item) });
@@ -10308,6 +10312,12 @@ app.patch("/api/mission-control/tasks/:taskId", async (req, res) => {
     }
     if (req.body?.title !== undefined) item.title = String(req.body.title || "").trim().slice(0, 200) || item.title;
     if (req.body?.prompt !== undefined) item.prompt = String(req.body.prompt || "").trim().slice(0, 12_000) || item.prompt;
+    if (req.body?.agentId !== undefined) {
+      const agentId = String(req.body.agentId || "").trim().slice(0, 160);
+      const agent = db.agents.find((candidate) => candidate.id === agentId && missionControlVisible(req, candidate, workspaceCode));
+      item.agentId = agent?.id || "";
+      item.agentName = agent?.name || "";
+    }
     item.updatedAt = new Date().toISOString();
     await mutateMissionControlDb((current) => {
       const currentItem = current.tasks.find((task) => task.id === item.id);
@@ -10317,6 +10327,46 @@ app.patch("/api/mission-control/tasks/:taskId", async (req, res) => {
     return res.json({ ok: true, task: publicMissionControlItem(item) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to update task") });
+  }
+});
+
+app.post("/api/mission-control/agents", async (req, res) => {
+  try {
+    const name = String(req.body?.name || "").trim().slice(0, 120);
+    const role = String(req.body?.role || "engineer").trim().slice(0, 80) || "engineer";
+    const description = String(req.body?.description || "").trim().slice(0, 1000);
+    if (!name) return res.status(400).json({ error: "agent name is required" });
+    const workspaceCode = getWorkspaceContext().code;
+    const now = new Date().toISOString();
+    const item = { id: `agent-${Date.now()}-${randomBytes(4).toString("hex")}`, name, role, description, status: "idle", heartbeatAt: now, createdAt: now, updatedAt: now, workspaceCode, ownerSub: missionControlOwner(req) };
+    await mutateMissionControlDb((db) => { db.agents.unshift(item); });
+    await appendAuditLog(req, "mission-control-agent-create", { id: item.id, name, role });
+    return res.status(201).json({ ok: true, agent: publicMissionControlItem(item) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to register agent") });
+  }
+});
+
+app.patch("/api/mission-control/agents/:agentId", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const db = await readMissionControlDb();
+    const item = db.agents.find((agent) => agent.id === String(req.params.agentId || "") && missionControlVisible(req, agent, workspaceCode));
+    if (!item) return res.status(404).json({ error: "agent not found" });
+    const statuses = new Set(["idle", "working", "paused", "offline"]);
+    if (req.body?.status !== undefined) {
+      const status = String(req.body.status || "").trim().toLowerCase();
+      if (!statuses.has(status)) return res.status(400).json({ error: "invalid agent status" });
+      item.status = status;
+    }
+    if (req.body?.heartbeat) item.heartbeatAt = new Date().toISOString();
+    if (req.body?.description !== undefined) item.description = String(req.body.description || "").trim().slice(0, 1000);
+    item.updatedAt = new Date().toISOString();
+    await mutateMissionControlDb((current) => { const currentItem = current.agents.find((agent) => agent.id === item.id); if (currentItem) Object.assign(currentItem, item); });
+    await appendAuditLog(req, "mission-control-agent-update", { id: item.id, status: item.status, heartbeat: Boolean(req.body?.heartbeat) });
+    return res.json({ ok: true, agent: publicMissionControlItem(item) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to update agent") });
   }
 });
 
