@@ -13,11 +13,18 @@ function applyStoredTheme() {
 
 function installThemeToggle() {
   const actions = document.querySelector(".top-actions");
-  if (!actions || document.getElementById("themeToggle")) return;
-  const button = document.createElement("button");
-  button.id = "themeToggle";
-  button.type = "button";
-  button.className = "btn btn-soft page-theme-toggle";
+  if (!actions) return;
+  const button = actions.querySelector(".page-theme-toggle") || (() => {
+    if (document.getElementById("themeToggle")) return null;
+    const created = document.createElement("button");
+    created.id = "themeToggle";
+    created.type = "button";
+    created.className = "btn btn-soft page-theme-toggle";
+    actions.append(created);
+    return created;
+  })();
+  if (!button || button.dataset.themeBound === "true") return;
+  button.dataset.themeBound = "true";
   button.textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode";
   button.addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -25,7 +32,6 @@ function installThemeToggle() {
     localStorage.setItem(THEME_STORAGE_KEY, next);
     button.textContent = next === "dark" ? "Light mode" : "Dark mode";
   });
-  actions.append(button);
 }
 
 applyStoredTheme();
