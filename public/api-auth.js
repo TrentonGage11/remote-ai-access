@@ -1,6 +1,36 @@
 const API_KEY_STORAGE_KEY = "remote-ai-access-api-key";
 const API_KEY_HEADER_STORAGE_KEY = "remote-ai-access-api-key-header";
 const ADMIN_TOKEN_STORAGE_KEY = "remote-ai-access-admin-token";
+const THEME_STORAGE_KEY = "remote-ai-access-theme";
+
+function applyStoredTheme() {
+  const stored = localStorage.getItem(THEME_STORAGE_KEY);
+  const theme = stored === "light" || stored === "dark"
+    ? stored
+    : (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+}
+
+function installThemeToggle() {
+  const actions = document.querySelector(".top-actions");
+  if (!actions || document.getElementById("themeToggle")) return;
+  const button = document.createElement("button");
+  button.id = "themeToggle";
+  button.type = "button";
+  button.className = "btn btn-soft page-theme-toggle";
+  button.textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode";
+  button.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem(THEME_STORAGE_KEY, next);
+    button.textContent = next === "dark" ? "Light mode" : "Dark mode";
+  });
+  actions.append(button);
+}
+
+applyStoredTheme();
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", installThemeToggle, { once: true });
+else installThemeToggle();
 
 function normalizeHeaderName(name) {
   const value = String(name || "").trim().toLowerCase();

@@ -69,24 +69,29 @@
               <span>Step Unlock</span>
               <input id="agentStepOverrideCodeInput" type="password" placeholder="optional" aria-label="Per-chat agent step unlock code" />
             </label>
-            <a class="btn btn-soft" href="filelab.html">File Lab</a>
-            <a class="btn btn-soft" href="mission-control.html">Mission Control</a>
-            <a class="btn btn-soft" href="git-change-center.html">Git Changes</a>
-            <a class="btn btn-soft" href="operations.html">Resources</a>
-            <a class="btn btn-soft" href="usage.html">Usage</a>
-            <a class="btn btn-soft" href="activity.html">Activity</a>
-            <a class="btn btn-soft" href="api-tools.html">API Tools</a>
-            <a class="btn btn-soft" href="security-admin.html">Security Admin</a>
-            <a class="btn btn-soft" href="notifications.html">Notifications</a>
-            <a class="btn btn-soft" href="notification-rules.html">Notification Rules</a>
-            <a class="btn btn-soft" href="notification-permission.html">Notification Access</a>
-            <a class="btn btn-soft" href="snapshots.html">Snapshots</a>
-            <a class="btn btn-soft" href="diff-merge.html">Diff and Merge</a>
-            <a class="btn btn-soft" href="search.html">Search</a>
-            <a class="btn btn-soft" href="test-runner.html">Test Runner</a>
-            <a class="btn btn-soft" href="archive.html">Chat Archive</a>
-            <a class="btn btn-soft" href="design.html">Design Lab</a>
-            <a class="btn btn-soft" href="history.html">History JSON</a>
+            <details class="nav-menu">
+              <summary class="btn btn-soft">Pages</summary>
+              <div class="nav-menu-panel">
+                <a class="btn btn-soft" href="filelab.html">File Lab</a>
+                <a class="btn btn-soft" href="mission-control.html">Mission Control</a>
+                <a class="btn btn-soft" href="git-change-center.html">Git Changes</a>
+                <a class="btn btn-soft" href="operations.html">Resources</a>
+                <a class="btn btn-soft" href="usage.html">Usage</a>
+                <a class="btn btn-soft" href="activity.html">Activity</a>
+                <a class="btn btn-soft" href="api-tools.html">API Tools</a>
+                <a class="btn btn-soft" href="security-admin.html">Security Admin</a>
+                <a class="btn btn-soft" href="notifications.html">Notifications</a>
+                <a class="btn btn-soft" href="notification-rules.html">Notification Rules</a>
+                <a class="btn btn-soft" href="notification-permission.html">Notification Access</a>
+                <a class="btn btn-soft" href="snapshots.html">Snapshots</a>
+                <a class="btn btn-soft" href="diff-merge.html">Diff and Merge</a>
+                <a class="btn btn-soft" href="search.html">Search</a>
+                <a class="btn btn-soft" href="test-runner.html">Test Runner</a>
+                <a class="btn btn-soft" href="archive.html">Chat Archive</a>
+                <a class="btn btn-soft" href="design.html">Design Lab</a>
+                <a class="btn btn-soft" href="history.html">History JSON</a>
+              </div>
+            </details>
             <label class="model-field model-check" for="notificationToggle">
               <span>Notifications</span>
               <input id="notificationToggle" type="checkbox" aria-label="Enable notifications" />
@@ -95,9 +100,14 @@
               <span>Sound</span>
               <input id="notificationSoundToggle" type="checkbox" aria-label="Enable notification sound" />
             </label>
-            <button id="copyAllAssistantBtn" class="btn btn-soft" type="button">Copy All Replies</button>
-            <button id="refreshRenderBtn" class="btn btn-soft" type="button">Refresh Render</button>
-            <button id="repairChatStateBtn" class="btn btn-soft" type="button">Repair Chat State</button>
+            <details class="nav-menu chat-tools-menu">
+              <summary class="btn btn-soft">Chat tools</summary>
+              <div class="nav-menu-panel">
+                <button id="copyAllAssistantBtn" class="btn btn-soft" type="button">Copy All Replies</button>
+                <button id="refreshRenderBtn" class="btn btn-soft" type="button">Refresh Render</button>
+                <button id="repairChatStateBtn" class="btn btn-soft" type="button">Repair Chat State</button>
+              </div>
+            </details>
             <button id="themeToggle" class="btn btn-soft" type="button" aria-label="Toggle dark mode">
               Dark mode
             </button>
