@@ -208,6 +208,42 @@ than only returning an opaque answer. See the [REA repository](https://github.co
 - Keep provider/runtime installation separate from the core service; review REA and dependency licenses before offering hosted commercial analysis
 - **Implemented foundation:** `/api/analysis/providers` advertises bounded optional adapters for REA, Code Map, and planned GPU providers without downloading or executing third-party runtimes.
 
+### Candidate Integrations and Local-System Additions
+
+These projects are roadmap candidates only. They should be installed behind explicit
+workspace enablement, version-pinned, license-reviewed, and kept separate from the
+core service until their runtime and security boundaries are understood.
+
+- **ICM Architect** — optional Agent Skill for turning a project into an interpretable
+  folder-based context/workflow structure. Best fit: Design Lab and Mission Control
+  workspace scaffolding, with approval before restructuring existing files.
+- **Open Knowledge Format / OKF Memory** — portable Markdown/YAML knowledge bundles
+  with provenance and freshness metadata. Best fit: workspace context export, durable
+  memory import/export, Code Map context, and reviewable evidence bundles rather than
+  an opaque vector-only memory store.
+- **Taste Skill / World Taste** — local design and browser-check skills. Best fit:
+  optional UI/3D quality gates for Design Lab, File Lab previews, and future browser
+  sandbox verification. Keep reference fetching and screenshots bounded to the local
+  workspace.
+- **SolidCraft** — optional local/hosted 3D CAD workflow through its browser UI and
+  MCP surface. Best fit: a future 3D/geometry provider in the creative-tools suite,
+  isolated from the core Node process and enabled only where the required runtime is
+  available.
+- **ARTEX** — local-system security/evidence lab candidate. Its planner/worker graphs,
+  evidence-linked findings, approvals, scopes, and budgets map well to RAA's security
+  and evidence model, but it should remain self-hosted/local first. Do not expose it
+  as a SaaS adapter until its active scanning, egress, tenant isolation, and AGPL
+  obligations have been reviewed.
+- **Proxmox VE Community Helper Scripts** — forge-foundation reference for provisioning
+  repeatable VMs/containers. Use as infrastructure documentation and operator tooling,
+  never as agent-executable workspace code or an automatic production deploy path.
+- **OpenSEO** — optional SEO research provider/MCP integration for site projects. It
+  should use a separately scoped DataForSEO credential, bounded spend/requests, and
+  explicit user approval before rank, backlink, or competitor collection.
+- **RinDig repository collection** — review additional repositories selectively; add
+  only projects with a clear local skill, provider, or infrastructure boundary rather
+  than importing the whole account as a dependency set.
+
 ## Related Platform Work
 
 - Bounded research, review, image, and approval-gated coding subagents are implemented with workspace-scoped operations, role/parent tool intersection, explicit file/directory write scopes, usage/evidence results, active cancellation, and selective artifact/context acceptance. Accepted coding artifacts hand off to Git Change Center for explicit review.
