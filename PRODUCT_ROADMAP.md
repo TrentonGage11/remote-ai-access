@@ -244,6 +244,37 @@ core service until their runtime and security boundaries are understood.
   only projects with a clear local skill, provider, or infrastructure boundary rather
   than importing the whole account as a dependency set.
 
+Additional GitHub candidates identified during the next integration pass:
+
+- **SkyTest Agent** — optional browser-verification adapter for natural-language
+  flows, Playwright execution, multi-session tests, screenshots, and logs. This is a
+  strong fit for the existing Test Runner, PWA/UI checks, and evidence bundles. Keep
+  browser sessions isolated and require explicit target URLs and approval for any
+  authenticated or state-changing flow.
+- **mnemos** — local-first MCP memory over Markdown/OKF with SQLite FTS and exact
+  file/section citations. Good candidate for a read-only cited-memory provider before
+  attempting semantic memory or a hosted knowledge service.
+- **Agora KB** — self-hosted shared Markdown memory with MCP, a curator, harvesting,
+  graph views, and Prometheus metrics. Consider for the local multi-user system only;
+  it is beta and should remain opt-in with a clear data-safety/backup contract.
+- **MemoryWiki** or **Litopys** — alternative local-first Markdown memory designs.
+  Evaluate them against OKF compatibility, quarantine/review behavior, provenance,
+  and workspace ownership before selecting one; do not add multiple memory engines to
+  the core product.
+- **Valefront** — MIT-licensed OpenAI-compatible gateway candidate for future provider
+  routing, failover, semantic routing, local Ollama/LM Studio endpoints, and MCP. It
+  could sit behind RAA's provider registry when local-model hosting begins, but must
+  preserve RAA's per-workspace quotas and secret isolation.
+- **Tuskira AI Agent Gateway** — security architecture reference and possible future
+  MCP egress layer. Its default refusal of loopback, private, link-local, and cloud
+  metadata targets maps directly to RAA's sandbox egress requirements. Prefer the
+  policy ideas first; evaluate the project itself before deploying it.
+- **Ledgence** or **Conductor** — durable workflow-engine references for a later
+  scale-out orchestration layer. They provide checkpointing, retries, timers,
+  approvals, and workflow history, but should not replace RAA's bounded queue until a
+  physical server and a migration/ownership plan exist. Ledgence explicitly treats
+  workers as operator-trusted rather than hostile-code sandboxes.
+
 ## Related Platform Work
 
 - Bounded research, review, image, and approval-gated coding subagents are implemented with workspace-scoped operations, role/parent tool intersection, explicit file/directory write scopes, usage/evidence results, active cancellation, and selective artifact/context acceptance. Accepted coding artifacts hand off to Git Change Center for explicit review.
