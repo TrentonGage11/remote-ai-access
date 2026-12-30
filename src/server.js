@@ -8604,6 +8604,7 @@ async function runCompatibleAgentWithTools(req, provider, model, messages, maxSt
           output = await executeAgentTool(req, name, args);
           executedTools.push(name);
         } catch (error) {
+          if (error?.code === "USER_INPUT_REQUIRED") throw error;
           output = { error: String(error?.message || error) };
           ok = false;
           executedTools.push(`${name}:error`);
