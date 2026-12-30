@@ -111,6 +111,7 @@ import {
   normalizeBasicAuthReturnPath,
   verifyBasicAuthSession
 } from "./basic-auth-session.js";
+import { createFailedAuthLimiter } from "./failed-auth-limiter.js";
 import {
   createOidcSession,
   createOidcState,
@@ -926,6 +927,27 @@ function hasValidApiKey(req, security = getEffectiveSecuritySettingsSync()) {
   return Boolean(providedKey) && security.apiKeys.includes(providedKey);
 }
 
+// Shared by the Basic header, API keys and Git over HTTPS. The browser login form has its own limiter.
+const failedAuthLimiter = createFailedAuthLimiter();
+
+function sendAuthThrottled(req, res) {
+  const retryAfter = failedAuthLimiter.retryAfterSeconds(req.ip);
+  if (!retryAfter) return false;
+  res.set("Retry-After", String(retryAfter));
+  res.status(429).json({ error: "Too many failed sign-in attempts. Try again later." });
+  return true;
+}
+
+// Use this instead of hasValidApiKey where a wrong key gets the request rejected.
+function checkApiKeyAttempt(req, security = getEffectiveSecuritySettingsSync()) {
+  const configured = security.apiKeyAuthEnabled && security.apiKeys.length > 0;
+  if (!configured || !String(req.headers?.[security.apiKeyHeaderName] || "").trim()) return "missing";
+  if (failedAuthLimiter.retryAfterSeconds(req.ip)) return "throttled";
+  if (hasValidApiKey(req, security)) return "valid";
+  failedAuthLimiter.recordFailure(req.ip);
+  return "invalid";
+}
+
 function assertAgentToolAuthorized(req) {
   const security = getEffectiveSecuritySettingsSync();
   if (!security.apiKeyAuthEnabled || security.apiKeys.length === 0) {
@@ -939,7 +961,14 @@ function assertAgentToolAuthorized(req) {
     const workspaceMatches = getWorkspaceContext().code === internal.workspaceCode;
     if (keyStillValid && workspaceMatches) return;
   }
-  if (!hasValidApiKey(req, security)) {
+  const browserAuthenticated = Boolean(req?.basicAuthAuthenticated || req?.oidcAuthenticated);
+  const keyResult = browserAuthenticated ? (hasValidApiKey(req, security) ? "valid" : "invalid") : checkApiKeyAttempt(req, security);
+  if (keyResult === "throttled") {
+    const error = new Error("Too many failed sign-in attempts. Try again later.");
+    error.status = 429;
+    throw error;
+  }
+  if (keyResult !== "valid") {
     const error = new Error("API key required for agent tools");
     error.status = 401;
     throw error;
@@ -9144,6 +9173,7 @@ if (authEnabled || oidcEnabled) {
     }
     const header = req.headers.authorization;
     if (authEnabled && header?.startsWith("Basic ")) {
+      if (sendAuthThrottled(req, res)) return;
       const decoded = Buffer.from(header.slice(6).trim(), "base64").toString("utf8");
       const sepIndex = decoded.indexOf(":");
       const user = sepIndex >= 0 ? decoded.slice(0, sepIndex) : "";
@@ -9152,6 +9182,7 @@ if (authEnabled || oidcEnabled) {
         req.basicAuthAuthenticated = true;
         return next();
       }
+      failedAuthLimiter.recordFailure(req.ip);
       return res.status(401).send("Invalid credentials.");
     }
     const oidc = oidcSession(req);
@@ -9160,7 +9191,11 @@ if (authEnabled || oidcEnabled) {
       req.oidcSubject = oidc.sub;
       return next();
     }
-    if (oidcEnabled && hasValidApiKey(req)) return next();
+    if (oidcEnabled) {
+      const keyResult = checkApiKeyAttempt(req);
+      if (keyResult === "valid") return next();
+      if (keyResult === "throttled") return sendAuthThrottled(req, res);
+    }
     if (!authEnabled) return res.status(401).send("Authentication required. Sign in with TG11 at /auth/tg11/login.");
     res.set("WWW-Authenticate", "Basic realm=Remote AI Access");
     return res.status(401).send("Authentication required.");
@@ -9207,7 +9242,9 @@ app.use("/api", (req, res, next) => {
   }
 
   const browserAuthenticated = Boolean(req.basicAuthAuthenticated || req.oidcAuthenticated);
-  if (!hasValidApiKey(req, security) && !hasValidBrowserFileSession(req, pathname) && !browserAuthenticated) {
+  const keyResult = browserAuthenticated || hasValidBrowserFileSession(req, pathname) ? "valid" : checkApiKeyAttempt(req, security);
+  if (keyResult === "throttled") return sendAuthThrottled(req, res);
+  if (keyResult !== "valid") {
     const hint = security.apiKeyRequireHeaderOnly
       ? `Provide header ${security.apiKeyHeaderName}`
       : `Provide header ${security.apiKeyHeaderName}`;
@@ -9237,8 +9274,13 @@ app.use("/api", (req, res, next) => {
     if (!trustedOrigins.has(origin)) {
       return res.status(403).json({ error: "Cross-origin state-changing requests are not allowed" });
     }
-  } else if (!hasValidApiKey(req)) {
-    return res.status(403).json({ error: "State-changing API requests require a trusted Origin or API key" });
+  } else {
+    const browserAuthenticated = Boolean(req.basicAuthAuthenticated || req.oidcAuthenticated);
+    const keyResult = browserAuthenticated ? (hasValidApiKey(req) ? "valid" : "invalid") : checkApiKeyAttempt(req);
+    if (keyResult === "throttled") return sendAuthThrottled(req, res);
+    if (keyResult !== "valid") {
+      return res.status(403).json({ error: "State-changing API requests require a trusted Origin or API key" });
+    }
   }
 
   const pathname = new URL(req.originalUrl || req.url || "/", appBaseUrl).pathname;
@@ -9717,8 +9759,10 @@ function requireGitHttpAuth(req, res) {
   const headerValue = String(req.headers[security.apiKeyHeaderName] || "").trim();
   const basicPassword = getApiKeyFromBasicAuth(req);
   const providedKey = headerValue || basicPassword;
-  if (providedKey && security.apiKeys.includes(providedKey)) {
-    return true;
+  if (providedKey) {
+    if (sendAuthThrottled(req, res)) return false;
+    if (security.apiKeys.includes(providedKey)) return true;
+    failedAuthLimiter.recordFailure(req.ip);
   }
 
   res.set("WWW-Authenticate", "Basic realm=Remote AI Access Git");

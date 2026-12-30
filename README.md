@@ -237,6 +237,7 @@ Detailed tool docs are exposed at `api-tools.html` and `GET /api/tools`.
 
 - Do not expose API key in frontend code
 - Enable `ENABLE_BASIC_AUTH=true` for shared deployments
+- Ten rejected Basic Auth headers or API keys from one address (or IPv6 /64) within 15 minutes block further ones from it for the rest of that window with `429`. Signed-in browser sessions keep working. Behind a proxy, it must pass on the visitor's real address
 
 ### Accounts center (invite-only foundation)
 
