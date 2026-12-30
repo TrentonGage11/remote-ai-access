@@ -1,7 +1,7 @@
 export function normalizeTokenUsage(usage = {}) {
-  const inputTokens = Math.max(0, Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokenCount ?? 0) || 0);
-  const outputTokens = Math.max(0, Number(usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokenCount ?? 0) || 0);
-  const totalTokens = Math.max(inputTokens + outputTokens, Number(usage.total_tokens ?? usage.totalTokenCount ?? 0) || 0);
+  const inputTokens = Math.max(0, Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokenCount ?? usage.inputTokens ?? 0) || 0);
+  const outputTokens = Math.max(0, Number(usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokenCount ?? usage.outputTokens ?? 0) || 0);
+  const totalTokens = Math.max(inputTokens + outputTokens, Number(usage.total_tokens ?? usage.totalTokenCount ?? usage.totalTokens ?? 0) || 0);
   return { inputTokens, outputTokens, totalTokens };
 }
 
