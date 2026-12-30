@@ -3,6 +3,18 @@ import path from "path";
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/;
 const WORKSPACE_PATTERN = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 const RELEASE_PATTERN = /^release-[0-9]{8}t[0-9]{6}z-[a-f0-9]{12}$/;
+const HOSTNAME_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const HEALTH_PATH_PATTERN = /^\/[A-Za-z0-9._~\/-]{0,200}$/;
+
+// The hostname is written into a web server configuration file and used in a
+// URL, so it must be a plain DNS name whatever the caller already checked.
+function requireHostname(value) {
+  const hostname = String(value || "").trim().toLowerCase();
+  if (!hostname || hostname.length > 253 || !hostname.split(".").every((label) => HOSTNAME_LABEL_PATTERN.test(label))) {
+    throw new Error("hostname is invalid");
+  }
+  return hostname;
+}
 
 function requireMatch(value, pattern, label) {
   const normalized = String(value || "").trim().toLowerCase();
@@ -22,7 +34,7 @@ export function normalizeStaticActivationRequest(input = {}, options = {}) {
   if (String(input.action || "") !== "activate-static") throw new Error("unsupported helper action");
   const workspaceCode = requireMatch(input.workspaceCode, WORKSPACE_PATTERN, "workspaceCode");
   const application = requireMatch(input.manifest?.application, SLUG_PATTERN, "application");
-  const hostname = String(input.manifest?.hostname || "").trim().toLowerCase();
+  const hostname = requireHostname(input.manifest?.hostname);
   const suffixes = (Array.isArray(options.allowedSuffixes) ? options.allowedSuffixes : [])
     .map((value) => String(value || "").trim().toLowerCase())
     .filter(Boolean);
@@ -34,7 +46,7 @@ export function normalizeStaticActivationRequest(input = {}, options = {}) {
     throw new Error("static activation does not support environment names or persistent data");
   }
   const healthPath = String(input.manifest?.healthPath || "").trim();
-  if (!healthPath.startsWith("/") || healthPath.startsWith("//") || /[?#\s]/.test(healthPath)) {
+  if (!HEALTH_PATH_PATTERN.test(healthPath) || healthPath.startsWith("//") || healthPath.split("/").includes("..")) {
     throw new Error("healthPath is invalid");
   }
   return Object.freeze({

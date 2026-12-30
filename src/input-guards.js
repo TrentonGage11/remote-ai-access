@@ -63,3 +63,87 @@ export async function listProjectTestFiles(projectRoot, { directory = "tests" } 
     .map((entry) => `${directory}/${entry.name}`)
     .sort();
 }
+
+const GIT_REVISION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,199}$/;
+
+/**
+ * A single commit reference such as a hash, a branch, HEAD~1 or HEAD@{1}.
+ * Never a command-line option, a range or a path.
+ */
+export function assertGitRevision(value, label = "ref") {
+  const revision = String(value ?? "").trim();
+  if (!GIT_REVISION_PATTERN.test(revision) || revision.includes("..")) {
+    throw badRequest(`${label} must be a single Git revision`);
+  }
+  return revision;
+}
+
+const ARCHIVE_ENTRY_LIMIT = 20000;
+
+/**
+ * Checks the entry names of an archive before it is unpacked and returns them
+ * with forward slashes. Entries must stay below the target folder and may not
+ * address Git metadata.
+ */
+export function assertSafeArchiveEntryNames(names, { limit = ARCHIVE_ENTRY_LIMIT } = {}) {
+  const list = Array.isArray(names) ? names : [];
+  if (list.length > limit) throw badRequest(`archive has more than ${limit} entries`);
+  return list.map((raw) => {
+    const name = String(raw ?? "").replaceAll("\\", "/");
+    // eslint-disable-next-line no-control-regex
+    if (!name || /[\u0000-\u001f]/.test(name)) throw badRequest("archive contains an entry with an unsupported name");
+    if (name.startsWith("/") || /^[A-Za-z]:/.test(name)) throw badRequest(`archive entry must be a relative path: ${name}`);
+    const parts = name.split("/").filter(Boolean);
+    if (parts.includes("..")) throw badRequest(`archive entry leaves the target folder: ${name}`);
+    if (parts.some((part) => part.toLowerCase() === ".git")) throw badRequest(`archive entry addresses Git metadata: ${name}`);
+    return parts.join("/") + (name.endsWith("/") ? "/" : "");
+  });
+}
+
+/** True when a line of `unzip -Z -s` output describes a symbolic link entry. */
+export function zipinfoLineIsSymbolicLink(line) {
+  return /^l[rwxsStT-]{9}\s/.test(String(line ?? ""));
+}
+
+/**
+ * Lists the regular files below an unpacked staging folder as forward-slash
+ * relative paths. Anything other than a regular file or a folder is refused.
+ */
+export async function listUnpackedFiles(root, { limit = ARCHIVE_ENTRY_LIMIT } = {}) {
+  const files = [];
+  const stack = [""];
+  while (stack.length > 0) {
+    const relDir = stack.pop();
+    const entries = await fsp.readdir(path.join(root, relDir), { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      const stat = await fsp.lstat(path.join(root, rel));
+      if (stat.isSymbolicLink()) throw badRequest(`archive contains a symbolic link: ${rel}`);
+      if (stat.isDirectory()) stack.push(rel);
+      else if (stat.isFile()) files.push(rel);
+      else throw badRequest(`archive contains an unsupported entry: ${rel}`);
+      if (files.length > limit) throw badRequest(`archive has more than ${limit} entries`);
+    }
+  }
+  return files.sort();
+}
+
+const PASSIVE_CONTENT_TYPE_PATTERN = /^(?:image\/(?!svg)|video\/|audio\/|application\/pdf\b)/i;
+const SCRIPT_OR_STYLE_TYPE_PATTERN = /^text\/(?:javascript|css)\b/i;
+const USER_CONTENT_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:";
+
+/**
+ * Response headers for a file that belongs to a workspace rather than to the
+ * application. Pictures, audio, video and PDF are sent as they are. Other
+ * documents are displayed without scripting or access to the application.
+ */
+export function userContentHeaders(mimeType) {
+  const type = String(mimeType || "application/octet-stream");
+  const headers = { "X-Content-Type-Options": "nosniff" };
+  if (PASSIVE_CONTENT_TYPE_PATTERN.test(type)) return { ...headers, "Content-Type": type };
+  return {
+    ...headers,
+    "Content-Type": SCRIPT_OR_STYLE_TYPE_PATTERN.test(type) ? "text/plain; charset=utf-8" : type,
+    "Content-Security-Policy": USER_CONTENT_POLICY
+  };
+}

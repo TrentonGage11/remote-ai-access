@@ -58,3 +58,63 @@ test("project test files are listed explicitly and only from the tests folder", 
     await fsp.rm(root, { recursive: true, force: true });
   }
 });
+
+test("accepts single Git revisions and rejects options, ranges and paths", async () => {
+  const { assertGitRevision } = await import("../src/input-guards.js");
+  for (const ok of ["HEAD", "HEAD~1", "HEAD^2", "HEAD@{1}", "main", "feature/x", "v1.2.3", "53ac889", "a".repeat(40)]) {
+    assert.equal(assertGitRevision(ok), ok);
+  }
+  for (const bad of ["", "-x", "--no-index", "--output=out.txt", "main..dev", "HEAD:file.txt", "a b", "/etc/hosts", "x".repeat(201)]) {
+    assert.throws(() => assertGitRevision(bad), /single Git revision/, bad);
+  }
+});
+
+test("checks archive entry names before unpacking", async () => {
+  const { assertSafeArchiveEntryNames, zipinfoLineIsSymbolicLink } = await import("../src/input-guards.js");
+  assert.deepEqual(assertSafeArchiveEntryNames(["a.txt", "dir/", "dir\\b.txt", "dir/.gitignore"]), ["a.txt", "dir/", "dir/b.txt", "dir/.gitignore"]);
+  for (const bad of ["../a.txt", "dir/../../a.txt", "/abs.txt", "C:/abs.txt", ".git/config", "dir/.GIT/hooks/x", "a\u0001b", ""]) {
+    assert.throws(() => assertSafeArchiveEntryNames([bad]), /archive/, JSON.stringify(bad));
+  }
+  assert.throws(() => assertSafeArchiveEntryNames(["a", "b", "c"], { limit: 2 }), /more than 2 entries/);
+  assert.equal(zipinfoLineIsSymbolicLink("lrwxrwxrwx  3.0 unx       11 bx stor 24-Jan-01 00:00 link"), true);
+  assert.equal(zipinfoLineIsSymbolicLink("-rw-r--r--  3.0 unx       11 tx stor 24-Jan-01 00:00 file"), false);
+  assert.equal(zipinfoLineIsSymbolicLink("drwxr-xr-x  3.0 unx        0 bx stor 24-Jan-01 00:00 dir/"), false);
+});
+
+test("lists unpacked regular files and refuses links", async (t) => {
+  const { listUnpackedFiles } = await import("../src/input-guards.js");
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-unpacked-"));
+  try {
+    await fsp.mkdir(path.join(root, "dir", "deep"), { recursive: true });
+    await fsp.writeFile(path.join(root, "a.txt"), "a");
+    await fsp.writeFile(path.join(root, "dir", "deep", "b.txt"), "b");
+    assert.deepEqual(await listUnpackedFiles(root), ["a.txt", "dir/deep/b.txt"]);
+    try {
+      await fsp.symlink(path.join(root, "a.txt"), path.join(root, "dir", "link"));
+    } catch {
+      t.diagnostic("symbolic links are not available here");
+      return;
+    }
+    await assert.rejects(listUnpackedFiles(root), /symbolic link/);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("chooses response headers for workspace files by type", async () => {
+  const { userContentHeaders } = await import("../src/input-guards.js");
+  for (const passive of ["image/png", "video/mp4", "audio/mpeg", "application/pdf"]) {
+    const headers = userContentHeaders(passive);
+    assert.equal(headers["Content-Type"], passive);
+    assert.equal(headers["Content-Security-Policy"], undefined);
+    assert.equal(headers["X-Content-Type-Options"], "nosniff");
+  }
+  for (const active of ["text/html; charset=utf-8", "image/svg+xml", "application/octet-stream", "text/plain; charset=utf-8"]) {
+    const headers = userContentHeaders(active);
+    assert.equal(headers["Content-Type"], active);
+    assert.match(headers["Content-Security-Policy"], /^sandbox; default-src 'none'/);
+  }
+  assert.equal(userContentHeaders("text/javascript; charset=utf-8")["Content-Type"], "text/plain; charset=utf-8");
+  assert.equal(userContentHeaders("text/css; charset=utf-8")["Content-Type"], "text/plain; charset=utf-8");
+  assert.match(userContentHeaders("")["Content-Security-Policy"], /sandbox/);
+});

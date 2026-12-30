@@ -37,8 +37,8 @@ function normalizeHostname(value, allowedSuffixes) {
 
 function normalizeHealthPath(value) {
   const healthPath = String(value || "/healthz").trim();
-  if (!healthPath.startsWith("/") || healthPath.startsWith("//") || /[?#\s]/.test(healthPath)) {
-    throw new Error("healthPath must be a local absolute URL path without a query or fragment");
+  if (!/^\/[A-Za-z0-9._~\/-]{0,200}$/.test(healthPath) || healthPath.startsWith("//") || healthPath.split("/").includes("..")) {
+    throw new Error("healthPath must be a local absolute URL path of letters, digits, '.', '_', '~', '-' and '/'");
   }
   return healthPath;
 }
