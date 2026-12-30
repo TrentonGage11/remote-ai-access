@@ -20,6 +20,7 @@ import { pipeline } from "stream/promises";
 import { resolveProviderMessageContext } from "./chat-context.js";
 import { buildBoundedAgentConversation, serializeBoundedToolOutput } from "./compatible-agent-context.js";
 import { createNightlyWorkspaceBackup, readNightlyBackupConfig } from "./nightly-workspace-backup.js";
+import { assertGitBranchName, assertGitRemoteName, decodeCookieValue, listProjectTestFiles } from "./input-guards.js";
 import {
   agentToolPolicySummary,
   filterAgentToolDefinitions,
@@ -955,7 +956,7 @@ function parseCookieHeader(headerValue) {
     if (!key) {
       continue;
     }
-    out[key] = decodeURIComponent(value || "");
+    out[key] = decodeCookieValue(value);
   }
   return out;
 }
@@ -1781,17 +1782,18 @@ async function ensureWorkspaceGitRemoteSetup(req = null) {
 }
 
 async function pullWorkspaceFromRemote({ remoteName, branch, strategy }) {
-  const chosenRemote = String(remoteName || getWorkspaceGitRemoteName()).trim() || getWorkspaceGitRemoteName();
-  const chosenBranch = String(branch || "main").trim() || "main";
+  // Both values reach Git's command line, so they must be plain names.
+  const chosenRemote = assertGitRemoteName(String(remoteName || "").trim() || getWorkspaceGitRemoteName());
+  const chosenBranch = assertGitBranchName(String(branch || "").trim() || "main");
   const chosenStrategy = String(strategy || "ff-only").trim().toLowerCase();
-  await runGit(["fetch", chosenRemote]);
+  await runGit(["fetch", "--", chosenRemote]);
 
   if (chosenStrategy === "hard-reset") {
-    await runGit(["checkout", "-B", chosenBranch, `${chosenRemote}/${chosenBranch}`]);
+    await runGit(["checkout", "-B", chosenBranch, `${chosenRemote}/${chosenBranch}`, "--"]);
   } else if (chosenStrategy === "rebase") {
-    await runGit(["pull", "--rebase", chosenRemote, chosenBranch]);
+    await runGit(["pull", "--rebase", "--", chosenRemote, chosenBranch]);
   } else {
-    await runGit(["pull", "--ff-only", chosenRemote, chosenBranch]);
+    await runGit(["pull", "--ff-only", "--", chosenRemote, chosenBranch]);
   }
 
   return {
@@ -1804,9 +1806,9 @@ async function pullWorkspaceFromRemote({ remoteName, branch, strategy }) {
 }
 
 async function pushWorkspaceToRemote({ remoteName, branch, setUpstream, forceWithLease }) {
-  const chosenRemote = String(remoteName || getWorkspaceGitRemoteName()).trim() || getWorkspaceGitRemoteName();
+  const chosenRemote = assertGitRemoteName(String(remoteName || "").trim() || getWorkspaceGitRemoteName());
   const currentBranch = await getCurrentBranchName();
-  const chosenBranch = String(branch || currentBranch || "main").trim() || "main";
+  const chosenBranch = assertGitBranchName(String(branch || "").trim() || currentBranch || "main");
   const args = ["push"];
   if (setUpstream !== false) {
     args.push("-u");
@@ -1814,7 +1816,7 @@ async function pushWorkspaceToRemote({ remoteName, branch, setUpstream, forceWit
   if (Boolean(forceWithLease)) {
     args.push("--force-with-lease");
   }
-  args.push(chosenRemote, chosenBranch);
+  args.push("--", chosenRemote, chosenBranch);
   const result = await runGit(args, true);
   return {
     ok: !result.code,
@@ -1837,7 +1839,7 @@ function isValidBranchName(value) {
   if (!branch) {
     return false;
   }
-  if (branch.startsWith("/") || branch.endsWith("/") || branch.includes("..") || branch.includes("@{") || branch.endsWith(".")) {
+  if (branch.startsWith("-") || branch.startsWith("/") || branch.endsWith("/") || branch.includes("..") || branch.includes("@{") || branch.endsWith(".")) {
     return false;
   }
   return /^[a-zA-Z0-9._/-]{2,120}$/.test(branch);
@@ -5218,9 +5220,22 @@ async function runAutomatedTestProfile(args = {}) {
   let commandArgs = ["test"];
   if (profile === "node-test") {
     command = "node";
-    commandArgs = requestedTestPath
-      ? ["--test", resolveSandboxPath(requestedTestPath).rel]
-      : ["--test"];
+    if (sandboxTest) {
+      commandArgs = requestedTestPath
+        ? ["--test", resolveSandboxPath(requestedTestPath).rel]
+        : ["--test"];
+    } else {
+      // A project run names the application's own test files. Left to search
+      // the project folder, the runner would also pick up workspace files.
+      if (requestedTestPath) {
+        throw new Error("path is only supported with cwd=workspace");
+      }
+      const projectTestFiles = await listProjectTestFiles(projectRoot);
+      if (projectTestFiles.length === 0) {
+        throw new Error("No project test files are installed on this server; use cwd=workspace");
+      }
+      commandArgs = ["--test", ...projectTestFiles];
+    }
   } else if (profile === "chat-jobs-smoke") {
     command = "node";
     commandArgs = ["--test", "tests/chat-jobs.test.mjs"];
@@ -12433,6 +12448,12 @@ app.use(express.static(publicDir));
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
+});
+
+// Express 4 does not catch a rejected promise from an async route handler.
+// Log it and keep serving: one failed request must not stop running jobs.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason?.stack || reason);
 });
 
 await ensureSandboxReady();
