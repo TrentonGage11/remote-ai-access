@@ -39,6 +39,7 @@ export function serializeChatJobState(jobs, pausedWorkspaceCodes = new Set()) {
       question: jsonClone(job.question, null),
       events: jsonClone(job.events, []),
       scheduleId: job.scheduleId ? String(job.scheduleId) : null,
+      missionTaskId: job.missionTaskId ? String(job.missionTaskId) : null,
       requestBody: jsonClone(job.requestBody, null)
     }))
   };

@@ -29,6 +29,8 @@ const promptEl = document.getElementById("prompt");
 const sendBtnEl = document.getElementById("sendBtn");
 const cancelJobBtnEl = document.getElementById("cancelJobBtn");
 const statusEl = document.getElementById("status");
+const missionTaskChipEl = document.getElementById("missionTaskChip");
+const missionTaskLinkEl = document.getElementById("missionTaskLink");
 const themeToggleEl = document.getElementById("themeToggle");
 const providerSelectEl = document.getElementById("providerSelect");
 const modelSelectEl = document.getElementById("modelSelect");
@@ -814,26 +816,49 @@ function restoreOfflineDraft() {
 
 let recoveredOffline = false;
 
-async function loadMissionTaskPrompt() {
+// Opens the chat that belongs to a Mission Control task, so its runs are tracked there.
+async function openMissionTaskChat() {
   const taskId = new URLSearchParams(window.location.search).get("missionTask");
-  if (!taskId || !promptEl || promptEl.value.trim()) return;
+  if (!taskId || !promptEl) return;
   try {
-    const missionState = JSON.parse(localStorage.getItem("raa-mission-control-v1") || "{}");
-    let task = Array.isArray(missionState.tasks) ? missionState.tasks.find((item) => item?.id === taskId) : null;
-    if (!task) {
-      const response = await fetch("/api/mission-control", { cache: "no-store" });
-      if (response.ok) {
-        const data = await response.json();
-        task = Array.isArray(data.tasks) ? data.tasks.find((item) => item?.id === taskId) : null;
-      }
+    const response = await fetch(`/api/mission-control/tasks/${encodeURIComponent(taskId)}`, { cache: "no-store" });
+    const data = await parseJsonResponse(response);
+    if (!response.ok) throw new Error(data.error || "Task could not be loaded");
+    const task = data.task;
+    const link = { id: task.id, title: String(task.title || task.id) };
+    let chat = state.chats.find((item) => item.missionTask?.id === task.id);
+    if (!chat) {
+      const current = getActiveChat();
+      chat = createChat({ title: shortTitleFromMessage(link.title) || "New chat", provider: current.provider, model: current.model });
+      state.chats.unshift(chat);
     }
-    if (!task?.prompt) return;
-    promptEl.value = String(task.prompt).slice(0, 50_000);
-    saveOfflineDraft();
-    statusEl.textContent = `Loaded Mission Control task: ${task.title || taskId}`;
-  } catch {
-    // Mission Control state is optional; a malformed local entry must not affect chat startup.
+    chat.missionTask = link;
+    state.activeChatId = chat.id;
+    const draft = promptEl.value.trim();
+    const fresh = chat.messages.length === 0;
+    if (fresh && !draft) {
+      promptEl.value = String(task.prompt || "").slice(0, 50_000);
+      saveOfflineDraft();
+    }
+    saveState();
+    renderAll();
+    // A reload should not switch chats again.
+    window.history.replaceState(null, "", window.location.pathname);
+    statusEl.textContent = fresh && draft && draft !== String(task.prompt || "").trim()
+      ? "Opened the task chat. Your unsent draft is still in the box, so the task prompt was not loaded."
+      : `Opened Mission Control task: ${link.title}`;
+  } catch (error) {
+    statusEl.textContent = `Mission Control task not opened: ${error.message}`;
   }
+}
+
+function renderMissionTaskChip() {
+  if (!missionTaskChipEl) return;
+  const task = getActiveChat()?.missionTask;
+  missionTaskChipEl.hidden = !task?.id;
+  if (!task?.id) return;
+  missionTaskLinkEl.textContent = task.title || task.id;
+  missionTaskLinkEl.href = `mission-control.html?task=${encodeURIComponent(task.id)}`;
 }
 
 function repairChatStateFromStorage() {
@@ -2863,6 +2888,7 @@ function buildRequestBodyForUserMessage(chat, userMessageId) {
   return {
     clientChatId: chat.id,
     clientUserMessageId: userMessageId,
+    missionTaskId: chat.missionTask?.id || undefined,
     provider: chat.provider,
     model: chat.model,
     reasoningEffort: getReasoningEffortOptions(chat.provider, chat.model).includes(chat.reasoningEffort)
@@ -2907,7 +2933,8 @@ async function submitUserMessageRequest(chatId, userMessageId) {
   }
 
   const requestBody = buildRequestBodyForUserMessage(requestChat, userMessageId);
-  const { response, data } = agentModeToggleEl.checked
+  // Only queued runs are tracked, so a chat linked to a task always uses the queue.
+  const { response, data } = agentModeToggleEl.checked || requestBody.missionTaskId
     ? await sendPromptViaJob(requestBody)
     : await postChatWithRetry(requestBody);
 
@@ -3058,6 +3085,7 @@ function renderAll() {
   syncReasoningEffortControl();
   syncAgentModeToggle();
   renderContextPanel();
+  renderMissionTaskChip();
   renderMessages();
   renderAgentOperations();
 }
@@ -4152,6 +4180,13 @@ async function sendPrompt() {
   }
 }
 
+document.getElementById("missionTaskUnlinkBtn")?.addEventListener("click", () => {
+  delete getActiveChat().missionTask;
+  saveState();
+  renderAll();
+  statusEl.textContent = "Unlinked. New messages here are not tracked in Mission Control.";
+});
+
 themeToggleEl.addEventListener("click", () => {
   const current = document.documentElement.getAttribute("data-theme") || "light";
   const next = current === "dark" ? "light" : "dark";
@@ -4773,7 +4808,7 @@ restoreOfflineDraft();
 updateOfflineControls();
 saveState();
 renderAll();
-loadMissionTaskPrompt();
+openMissionTaskChat();
 renderAgentQueueProviderOptions();
 if (recipeTimeZoneInputEl) recipeTimeZoneInputEl.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 if (recipeRunAtInputEl) recipeRunAtInputEl.value = new Date(Date.now() + 5 * 60_000).toISOString().slice(0, 16);

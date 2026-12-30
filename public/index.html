@@ -13,7 +13,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
-    <link rel="stylesheet" href="styles.css?v=20261031b" />
+    <link rel="stylesheet" href="styles.css?v=20261230a" />
   </head>
   <body>
     <div id="offlineBanner" class="offline-banner" hidden>Offline mode: drafts stay local until you reconnect.</div>
@@ -412,6 +412,10 @@
         </section>
 
         <section class="card composer">
+          <div id="missionTaskChip" class="mission-task-chip" hidden>
+            <span>Task: <a id="missionTaskLink" href="mission-control.html"></a></span>
+            <button id="missionTaskUnlinkBtn" class="btn btn-soft btn-small" type="button">Unlink</button>
+          </div>
           <label for="prompt">Message</label>
           <textarea
             id="prompt"
@@ -444,6 +448,6 @@
     </div>
 
     <script src="api-auth.js?v=20260822a"></script>
-    <script type="module" src="app.js?v=20261230a"></script>
+    <script type="module" src="app.js?v=20261230b"></script>
   </body>
 </html>
