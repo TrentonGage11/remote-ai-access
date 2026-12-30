@@ -134,6 +134,18 @@ import { buildAutomaticGitAddArgs, isManagedGitPath, isNothingToCommit, normaliz
 import { appendMetricSample, calculateCpuPercent, summarizeRuntimeSample } from "./runtime-monitor.js";
 import { addTokenUsage, aggregateUsage, estimateUsageCost, normalizeTokenUsage } from "./usage-ledger.js";
 import {
+  MISSION_AGENT_STATUSES,
+  addMissionNote,
+  applyMissionRun,
+  describeMissionAgent,
+  describeMissionTask,
+  lostMissionRun,
+  snapshotMissionRun,
+  staleMissionRuns,
+  summarizeMissionTask,
+  updateMissionTask
+} from "./mission-control.js";
+import {
   applyWorkspaceReplacements,
   previewWorkspaceReplacements,
   searchWorkspaceFiles
@@ -1440,6 +1452,33 @@ function publicMissionControlItem(item) {
   return publicItem;
 }
 
+function missionRunSnapshot(job) {
+  return snapshotMissionRun(job, [...subagentJobStore.values()].filter((child) => child.parentId === job.id));
+}
+
+// Tracking must never affect the run itself, so a failure here is only logged.
+function trackMissionRun(job) {
+  if (!job?.missionTaskId) return;
+  const status = job.status;
+  const snapshot = missionRunSnapshot(job);
+  mutateMissionControlDb((db) => applyMissionRun(db, job.missionTaskId, job.workspaceCode, snapshot)).catch((error) => {
+    console.error(`Failed to track Mission Control run ${job.id} (${status}):`, error?.message || error);
+  });
+}
+
+// Settles runs that ended while tracking could not see it: a restart, or a job the queue dropped.
+async function reconcileMissionRuns(tasks) {
+  const findJob = (id) => chatJobStore.get(id);
+  if (!staleMissionRuns(tasks, findJob).some((item) => !item.job || isFinishedChatJob(item.job))) return false;
+  await mutateMissionControlDb((db) => {
+    for (const item of staleMissionRuns(db.tasks, findJob)) {
+      const task = db.tasks.find((candidate) => candidate.id === item.taskId);
+      applyMissionRun(db, item.taskId, item.workspaceCode, item.job ? missionRunSnapshot(item.job) : lostMissionRun(task, item.jobId));
+    }
+  });
+  return true;
+}
+
 function publicFileShareRecord(share) {
   return {
     id: share.id,
@@ -2478,6 +2517,7 @@ function setChatJobStatus(job, status, extra = {}) {
     job.cancelledAt = extra.cancelledAt;
   }
   recordChatJobEvent(job, status, extra.eventPayload || {});
+  trackMissionRun(job);
   if (["completed", "failed", "cancelled"].includes(status)) {
     closeChatJobStreams(job);
   }
@@ -2547,6 +2587,7 @@ function getChatJobResponse(job) {
     cancelRequested: Boolean(job.cancelRequested),
     cancelledAt: job.cancelledAt || null,
     recovery: job.recovery || null,
+    missionTaskId: job.missionTaskId || null,
     question: job.question || null,
     result: job.status === "completed" ? job.result : null,
     error: ["failed", "cancelled"].includes(job.status) ? job.error : null
@@ -8604,6 +8645,7 @@ async function runCompatibleAgentWithTools(req, provider, model, messages, maxSt
           output = await executeAgentTool(req, name, args);
           executedTools.push(name);
         } catch (error) {
+          if (error?.code === "USER_INPUT_REQUIRED") throw error;
           output = { error: String(error?.message || error) };
           ok = false;
           executedTools.push(`${name}:error`);
@@ -10118,7 +10160,24 @@ app.post("/api/chat/compare", async (req, res) => {
 });
 
 app.post("/api/chat/jobs", async (req, res) => {
+  const missionTaskId = String(req.body?.missionTaskId || "").trim().slice(0, 160);
+  if (missionTaskId) {
+    try {
+      const workspaceCode = getWorkspaceContext().code;
+      const db = await readMissionControlDb();
+      const task = db.tasks.find((item) => item.id === missionTaskId && missionControlVisible(req, item, workspaceCode));
+      if (!task) return res.status(404).json({ error: "This chat is linked to a Mission Control task that is not in this workspace. Unlink it to continue." });
+      const agent = task.agentId ? db.agents.find((item) => item.id === task.agentId && item.workspaceCode === workspaceCode) : null;
+      if (agent?.status === "paused") return res.status(409).json({ error: `${agent.name} is paused. Resume it in Mission Control, or assign the task to another agent.` });
+    } catch (error) {
+      return res.status(500).json({ error: String(error?.message || "Failed to read Mission Control") });
+    }
+  }
   const job = enqueueChatJob(req);
+  if (missionTaskId) {
+    job.missionTaskId = missionTaskId;
+    trackMissionRun(job);
+  }
   await saveChatJobState();
 
   return res.status(202).json({
@@ -10243,13 +10302,17 @@ app.get("/api/chat/jobs", async (req, res) => {
 app.get("/api/mission-control", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
-    const db = await readMissionControlDb();
+    let db = await readMissionControlDb();
+    if (await reconcileMissionRuns(db.tasks)) db = await readMissionControlDb();
+    const visible = (item) => missionControlVisible(req, item, workspaceCode);
+    const tasks = db.tasks.filter(visible);
+    const findJob = (id) => chatJobStore.get(id);
     return res.json({
       ok: true,
       workspaceCode,
-      goals: db.goals.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem),
-      tasks: db.tasks.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem),
-      agents: db.agents.filter((item) => missionControlVisible(req, item, workspaceCode)).map(publicMissionControlItem)
+      goals: db.goals.filter(visible).map(publicMissionControlItem),
+      tasks: tasks.map((task) => publicMissionControlItem(summarizeMissionTask(task))),
+      agents: db.agents.filter(visible).map((agent) => publicMissionControlItem(describeMissionAgent(agent, tasks, findJob)))
     });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to read Mission Control") });
@@ -10286,39 +10349,61 @@ app.post("/api/mission-control/tasks", async (req, res) => {
     const item = { id: `task-${Date.now()}-${randomBytes(4).toString("hex")}`, title, prompt, role, agentId: agent?.id || "", agentName: agent?.name || "", goalId: goal?.id || "", goalName: goal?.name || "", status: "planned", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), workspaceCode, ownerSub: missionControlOwner(req) };
     await mutateMissionControlDb((db) => { db.tasks.unshift(item); });
     await appendAuditLog(req, "mission-control-task-create", { id: item.id, title, goalId: item.goalId || null });
-    return res.status(201).json({ ok: true, task: publicMissionControlItem(item) });
+    return res.status(201).json({ ok: true, task: publicMissionControlItem(summarizeMissionTask(item)) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to create task") });
+  }
+});
+
+function missionTaskResponse(req, task) {
+  const workspaceCode = getWorkspaceContext().code;
+  const children = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
+  return publicMissionControlItem(describeMissionTask(task, children));
+}
+
+app.get("/api/mission-control/tasks/:taskId", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const find = (db) => db.tasks.find((task) => task.id === String(req.params.taskId || "") && missionControlVisible(req, task, workspaceCode));
+    let task = find(await readMissionControlDb());
+    if (task && await reconcileMissionRuns([task])) task = find(await readMissionControlDb());
+    if (!task) return res.status(404).json({ error: "task not found" });
+    return res.json({ ok: true, task: missionTaskResponse(req, task) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to read task") });
+  }
+});
+
+// Changes are applied inside the write queue, so an edit and a run update cannot overwrite each other.
+app.post("/api/mission-control/tasks/:taskId/thread", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const task = await mutateMissionControlDb((db) => {
+      const item = db.tasks.find((candidate) => candidate.id === String(req.params.taskId || "") && missionControlVisible(req, candidate, workspaceCode));
+      if (item) addMissionNote(item, { type: req.body?.type, text: req.body?.text });
+      return item;
+    });
+    if (!task) return res.status(404).json({ error: "task not found" });
+    await appendAuditLog(req, "mission-control-thread-add", { id: task.id, type: String(req.body?.type || "note") });
+    return res.status(201).json({ ok: true, task: missionTaskResponse(req, task) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to add to the thread") });
   }
 });
 
 app.patch("/api/mission-control/tasks/:taskId", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
-    const db = await readMissionControlDb();
-    const item = db.tasks.find((task) => task.id === String(req.params.taskId || "") && missionControlVisible(req, task, workspaceCode));
-    if (!item) return res.status(404).json({ error: "task not found" });
-    const allowedStatuses = new Set(["planned", "ready", "running", "blocked", "completed", "cancelled"]);
-    if (req.body?.status !== undefined) {
-      const status = String(req.body.status || "").trim().toLowerCase();
-      if (!allowedStatuses.has(status)) return res.status(400).json({ error: "invalid task status" });
-      item.status = status;
-    }
-    if (req.body?.title !== undefined) item.title = String(req.body.title || "").trim().slice(0, 200) || item.title;
-    if (req.body?.prompt !== undefined) item.prompt = String(req.body.prompt || "").trim().slice(0, 12_000) || item.prompt;
-    if (req.body?.agentId !== undefined) {
-      const agentId = String(req.body.agentId || "").trim().slice(0, 160);
-      const agent = db.agents.find((candidate) => candidate.id === agentId && missionControlVisible(req, candidate, workspaceCode));
-      item.agentId = agent?.id || "";
-      item.agentName = agent?.name || "";
-    }
-    item.updatedAt = new Date().toISOString();
-    await mutateMissionControlDb((current) => {
-      const currentItem = current.tasks.find((task) => task.id === item.id);
-      if (currentItem) Object.assign(currentItem, item);
+    const item = await mutateMissionControlDb((db) => {
+      const task = db.tasks.find((candidate) => candidate.id === String(req.params.taskId || "") && missionControlVisible(req, candidate, workspaceCode));
+      if (!task) return null;
+      const agentId = String(req.body?.agentId || "").trim().slice(0, 160);
+      const agent = agentId ? db.agents.find((candidate) => candidate.id === agentId && missionControlVisible(req, candidate, workspaceCode)) : null;
+      return updateMissionTask(task, req.body || {}, agent);
     });
+    if (!item) return res.status(404).json({ error: "task not found" });
     await appendAuditLog(req, "mission-control-task-update", { id: item.id, status: item.status });
-    return res.json({ ok: true, task: publicMissionControlItem(item) });
+    return res.json({ ok: true, task: missionTaskResponse(req, item) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to update task") });
   }
@@ -10344,19 +10429,19 @@ app.post("/api/mission-control/agents", async (req, res) => {
 app.patch("/api/mission-control/agents/:agentId", async (req, res) => {
   try {
     const workspaceCode = getWorkspaceContext().code;
-    const db = await readMissionControlDb();
-    const item = db.agents.find((agent) => agent.id === String(req.params.agentId || "") && missionControlVisible(req, agent, workspaceCode));
+    const status = req.body?.status === undefined ? undefined : String(req.body.status || "").trim().toLowerCase();
+    if (status !== undefined && !MISSION_AGENT_STATUSES.includes(status)) return res.status(400).json({ error: "invalid agent status" });
+    const item = await mutateMissionControlDb((db) => {
+      const agent = db.agents.find((candidate) => candidate.id === String(req.params.agentId || "") && missionControlVisible(req, candidate, workspaceCode));
+      if (!agent) return null;
+      const now = new Date().toISOString();
+      if (status !== undefined) agent.status = status;
+      if (req.body?.heartbeat) agent.heartbeatAt = now;
+      if (req.body?.description !== undefined) agent.description = String(req.body.description || "").trim().slice(0, 1000);
+      agent.updatedAt = now;
+      return agent;
+    });
     if (!item) return res.status(404).json({ error: "agent not found" });
-    const statuses = new Set(["idle", "working", "paused", "offline"]);
-    if (req.body?.status !== undefined) {
-      const status = String(req.body.status || "").trim().toLowerCase();
-      if (!statuses.has(status)) return res.status(400).json({ error: "invalid agent status" });
-      item.status = status;
-    }
-    if (req.body?.heartbeat) item.heartbeatAt = new Date().toISOString();
-    if (req.body?.description !== undefined) item.description = String(req.body.description || "").trim().slice(0, 1000);
-    item.updatedAt = new Date().toISOString();
-    await mutateMissionControlDb((current) => { const currentItem = current.agents.find((agent) => agent.id === item.id); if (currentItem) Object.assign(currentItem, item); });
     await appendAuditLog(req, "mission-control-agent-update", { id: item.id, status: item.status, heartbeat: Boolean(req.body?.heartbeat) });
     return res.json({ ok: true, agent: publicMissionControlItem(item) });
   } catch (error) {
@@ -12518,6 +12603,9 @@ await ensureSandboxReady();
 await loadOidcRevocations();
 await loadAdminSecuritySettings();
 await loadChatJobState();
+await readMissionControlDb().then((db) => reconcileMissionRuns(db.tasks)).catch((error) => {
+  console.error("Failed to reconcile Mission Control runs:", error?.message || error);
+});
 await loadAgentRecipeSchedules();
 startGitRecipeTriggerPolling();
 createNightlyWorkspaceBackup(nightlyBackupConfig).schedule();

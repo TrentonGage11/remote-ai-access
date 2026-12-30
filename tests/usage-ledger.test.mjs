@@ -13,3 +13,9 @@ test("prices only configured models and aggregates filters", () => {
   const result = aggregateUsage([{ timestamp: "2026-01-02", workspaceCode: "a", traceId: "t", ok: true, totalTokens: 12, estimatedCostUsd: 0.2, priced: true, latencyMs: 100 }, { timestamp: "2026-01-02", workspaceCode: "b", ok: false, totalTokens: 9, priced: false, latencyMs: 300 }], { workspaceCode: "a" });
   assert.equal(result.totals.requests, 1); assert.equal(result.totals.totalTokens, 12); assert.equal(result.totals.averageLatencyMs, 100);
 });
+test("token usage keeps its totals when it is added up over several steps", () => {
+  const first = addTokenUsage(normalizeTokenUsage(), { prompt_tokens: 900, completion_tokens: 100 });
+  const second = addTokenUsage(first, { prompt_tokens: 500, completion_tokens: 50 });
+  assert.deepEqual(second, { inputTokens: 1400, outputTokens: 150, totalTokens: 1550 });
+  assert.deepEqual(normalizeTokenUsage(second), second);
+});

@@ -195,7 +195,9 @@ Paperclip server.
 - Links back into Chat, Design Lab, File Lab, and Git Change Center
 - Optional adapter boundary for Paperclip or other external orchestration systems later
 - Preserve RAA's workspace ownership, explicit approvals, bounded tools, and no-automatic-commit guardrails
-- **Implemented foundation:** server-backed goal/task persistence, workspace ownership filtering, audit events, responsive Mission Control UI, persistent agent registry, task assignment/status controls, and explicit heartbeat updates. Task threads, heartbeat automation/delegation, and richer budget controls remain follow-up work.
+- **Implemented foundation:** server-backed goal/task persistence, workspace ownership filtering, audit events, responsive Mission Control UI, persistent agent registry, task assignment/status controls, and explicit heartbeat updates. Follow-up work is listed below.
+- **Implemented, not deployed yet (Dec 30, 2026):** task threads with notes, blockers, status changes, assignments, and one entry per agent run (result excerpt, files, tokens, question, error, helper runs, audit link); chats linked to a task so their queued runs update the task automatically; agent activity taken from live runs instead of a manual heartbeat; pausing an agent stops new runs on its tasks. A finished run moves its task to review, and only a person completes a task.
+- **Follow-up:** starting or delegating runs from Mission Control itself, recurring tasks, budgets and approvals per task and agent, attaching plans, artifacts and test results to a thread, and recipe runs linked to tasks.
 
 ### Reverse Engineering & Evidence Lab (REA)
 

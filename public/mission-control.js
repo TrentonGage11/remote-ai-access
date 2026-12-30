@@ -1,56 +1,246 @@
 const $ = (id) => document.getElementById(id);
-const STORE_KEY = "raa-mission-control-v1";
-let state = loadState();
+const TASK_STATUSES = ["planned", "ready", "running", "blocked", "review", "completed", "cancelled"];
+const CLOSED_STATUSES = ["completed", "cancelled"];
+// What needs a person comes first.
+const STATUS_ORDER = ["blocked", "review", "running", "ready", "planned", "completed", "cancelled"];
+const STATUS_LABELS = { review: "needs review" };
+const RUN_LABELS = { queued: "queued", running: "running", needs_input: "waiting for your answer", completed: "finished", failed: "failed", cancelled: "cancelled" };
+const state = { goals: [], tasks: [], agents: [], openTaskId: "" };
+let threadRequest = 0;
 
-function loadState() { try { const value = JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); return { goals: Array.isArray(value.goals) ? value.goals : [], tasks: Array.isArray(value.tasks) ? value.tasks : [], agents: Array.isArray(value.agents) ? value.agents : [] }; } catch { return { goals: [], tasks: [], agents: [] }; } }
-function saveState() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
-function esc(value) { const node = document.createElement("span"); node.textContent = String(value ?? ""); return node.innerHTML; }
-function relativeTime(value) { const timestamp = Date.parse(value || ""); if (!Number.isFinite(timestamp)) return "unknown"; const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000)); return minutes < 1 ? "just now" : `${minutes}m ago`; }
-async function api(path) { const response = await fetch(path, { cache: "no-store" }); const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data; }
-async function apiPost(path, body) { const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data; }
-async function apiPatch(path, body) { const response = await fetch(path, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data; }
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+}
+function plural(count, word) { return `${count} ${word}${count === 1 ? "" : "s"}`; }
+function statusLabel(status) { return STATUS_LABELS[status] || status; }
+function relativeTime(value) {
+  const timestamp = Date.parse(value || "");
+  if (!Number.isFinite(timestamp)) return "unknown";
+  const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  return minutes < 48 * 60 ? `${Math.round(minutes / 60)}h ago` : new Date(timestamp).toLocaleDateString();
+}
+async function api(path, method = "GET", body) {
+  const response = await fetch(path, { method, cache: "no-store", ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  return data;
+}
+function showError(error) { $("missionSummary").textContent = error.message; }
+
 async function refresh() {
+  // The other panels are extras: if one cannot load, the board still works and that panel says so.
+  const optional = (path) => api(path).catch(() => null);
   const [mission, jobs, schedules, subagents, usage, notifications] = await Promise.all([
-    api("/api/mission-control"), api("/api/chat/jobs?limit=50"), api("/api/chat/recipe-schedules"), api("/api/chat/subagents"), api("/api/usage?period=month"), api("/api/notifications?limit=20")
+    api("/api/mission-control"), optional("/api/chat/jobs?limit=50"), optional("/api/chat/recipe-schedules"), optional("/api/chat/subagents"), optional("/api/usage?period=month"), optional("/api/notifications?limit=20")
   ]);
-  state.goals = Array.isArray(mission.goals) ? mission.goals : state.goals;
-  state.tasks = Array.isArray(mission.tasks) ? mission.tasks : state.tasks;
-  state.agents = Array.isArray(mission.agents) ? mission.agents : state.agents;
+  state.goals = mission.goals || [];
+  state.tasks = mission.tasks || [];
+  state.agents = mission.agents || [];
   renderGoals();
-  renderTasks(jobs.jobs || [], schedules.schedules || []);
-  renderAgents(subagents.jobs || []);
-  renderApprovals(notifications.notifications || [], subagents.jobs || []);
+  renderTasks(jobs?.jobs || [], schedules?.schedules || []);
+  renderAgents(subagents?.jobs || []);
+  renderApprovals(notifications?.notifications || [], subagents?.jobs || [], !notifications || !subagents);
   renderUsage(usage);
-  $("missionSummary").textContent = `${state.goals.length} goal${state.goals.length === 1 ? "" : "s"} · ${state.tasks.length} local task${state.tasks.length === 1 ? "" : "s"} · refreshed ${new Date().toLocaleTimeString()}`;
+  const waiting = state.tasks.filter((task) => ["blocked", "review"].includes(task.status)).length;
+  $("missionSummary").textContent = `${plural(state.goals.length, "goal")} · ${plural(state.tasks.length, "task")} · ${waiting} waiting for you · refreshed ${new Date().toLocaleTimeString()}`;
 }
+
 function renderGoals() {
-  $("goalList").innerHTML = state.goals.length ? state.goals.map((goal) => `<div class="mission-item"><div><strong>${esc(goal.name)}</strong><p>${esc(goal.outcome || "No outcome defined")}</p></div><small>${state.tasks.filter((task) => task.goalId === goal.id).length} tasks</small></div>`).join("") : `<div class="mission-empty">Create a goal to give agent work a shared direction.</div>`;
+  $("goalList").innerHTML = state.goals.length ? state.goals.map((goal) => {
+    const tasks = state.tasks.filter((task) => task.goalId === goal.id && task.status !== "cancelled");
+    const done = tasks.filter((task) => task.status === "completed").length;
+    return `<div class="mission-item"><div><strong>${esc(goal.name)}</strong><p>${esc(goal.outcome || "No outcome defined")}</p></div><small>${tasks.length ? `${done} of ${tasks.length} done` : "0 tasks"}</small></div>`;
+  }).join("") : `<div class="mission-empty">Create a goal to give agent work a shared direction.</div>`;
 }
+
+function statusSelect(task) {
+  return `<select class="mission-status" data-task-id="${esc(task.id)}" aria-label="Status of ${esc(task.title)}">${TASK_STATUSES.map((status) => `<option value="${status}"${task.status === status ? " selected" : ""}>${esc(statusLabel(status))}</option>`).join("")}</select>`;
+}
+
+function taskItem(task) {
+  const facts = [task.agentName || `${task.role}, unassigned`, task.goalName, task.waitingForAnswer ? "waiting for your answer in chat" : "", task.runCount ? plural(task.runCount, "run") : ""].filter(Boolean);
+  return `<div class="mission-item"><div><strong>${esc(task.title)}</strong><p>${facts.map(esc).join(" · ")}</p></div>${statusSelect(task)}<button class="btn btn-soft btn-small" type="button" data-open-thread="${esc(task.id)}">Thread</button><a class="btn btn-soft btn-small" href="index.html?missionTask=${encodeURIComponent(task.id)}">Open chat</a></div>`;
+}
+
 function renderTasks(jobs, schedules) {
-  const serverItems = [...jobs.map((job) => ({ title: job.requestBody?.messages?.[0]?.content || job.id, status: job.status, meta: `job · ${relativeTime(job.updatedAt || job.createdAt)}` })), ...schedules.map((schedule) => ({ title: schedule.name, status: schedule.enabled ? "scheduled" : "paused", meta: `recipe · ${schedule.kind}` }))];
-  const localItems = state.tasks.map((task) => `<div class="mission-item"><div><strong>${esc(task.title)}</strong><p>${esc(task.role)} · ${esc(task.agentName || task.goalName || "Unassigned")}</p></div><select class="mission-status" data-task-id="${esc(task.id)}"><option ${task.status === "planned" ? "selected" : ""}>planned</option><option ${task.status === "ready" ? "selected" : ""}>ready</option><option ${task.status === "running" ? "selected" : ""}>running</option><option ${task.status === "blocked" ? "selected" : ""}>blocked</option><option ${task.status === "completed" ? "selected" : ""}>completed</option><option ${task.status === "cancelled" ? "selected" : ""}>cancelled</option></select><a class="btn btn-soft btn-small" href="index.html?missionTask=${encodeURIComponent(task.id)}">Open chat</a></div>`).join("");
-  const remoteItems = serverItems.slice(0, 12).map((item) => `<div class="mission-item"><div><strong>${esc(String(item.title).slice(0, 120))}</strong><p>${esc(item.meta)}</p></div><span class="mission-badge">${esc(item.status)}</span></div>`).join("");
-  $("taskStats").innerHTML = `<span>${state.tasks.length} planned</span><span>${jobs.filter((job) => ["running", "starting"].includes(job.status)).length} running</span><span>${schedules.filter((item) => item.enabled).length} scheduled</span>`;
-  $("taskList").innerHTML = localItems + remoteItems || `<div class="mission-empty">No tasks yet.</div>`;
-  document.querySelectorAll(".mission-status").forEach((select) => select.addEventListener("change", () => apiPatch(`/api/mission-control/tasks/${encodeURIComponent(select.dataset.taskId)}`, { status: select.value }).then(refresh).catch((error) => { $("missionSummary").textContent = error.message; })));
+  const sorted = [...state.tasks].sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status));
+  const open = sorted.filter((task) => !CLOSED_STATUSES.includes(task.status));
+  const closed = sorted.filter((task) => CLOSED_STATUSES.includes(task.status));
+  const closedOpen = $("taskList").querySelector("details")?.open;
+  // Linked runs already show on their task.
+  const other = [
+    ...jobs.filter((job) => !job.missionTaskId).map((job) => ({ title: job.recovery?.prompt || job.id, status: job.status, meta: `job · ${relativeTime(job.updatedAt || job.createdAt)}` })),
+    ...schedules.map((schedule) => ({ title: schedule.name, status: schedule.enabled ? "scheduled" : "paused", meta: `recipe · ${schedule.kind}` }))
+  ].slice(0, 12).map((item) => `<div class="mission-item"><div><strong>${esc(String(item.title).slice(0, 120))}</strong><p>${esc(item.meta)}</p></div><span class="mission-badge">${esc(item.status)}</span></div>`).join("");
+  $("taskStats").innerHTML = `<span>${open.length} open</span><span>${jobs.filter((job) => ["running", "starting", "checkpointing"].includes(job.status)).length} running</span><span>${schedules.filter((item) => item.enabled).length} scheduled</span>`;
+  $("taskList").innerHTML = open.map(taskItem).join("") + other
+    + (closed.length ? `<details class="mission-closed"${closedOpen ? " open" : ""}><summary>${closed.length} completed or cancelled</summary><div class="mission-list">${closed.map(taskItem).join("")}</div></details>` : "")
+    || `<div class="mission-empty">No tasks yet.</div>`;
 }
+
 function renderAgents(jobs) {
-  const registered = state.agents.map((agent) => `<div class="mission-item"><div><strong>${esc(agent.name)}</strong><p>${esc(agent.role)} · ${esc(agent.description || "No description")}</p></div><span class="mission-badge">${esc(agent.status)}</span><button class="btn btn-soft btn-small" data-agent-heartbeat="${esc(agent.id)}">Heartbeat</button></div>`).join("");
-  const live = jobs.slice(0, 8).map((job) => `<div class="mission-item"><div><strong>${esc(job.role || "agent")}</strong><p>${esc(job.task || job.id)}</p></div><span class="mission-badge">${esc(job.status)}</span></div>`).join("");
+  const registered = state.agents.map((agent) => {
+    const paused = agent.status === "paused";
+    const doing = agent.currentTasks?.length ? `On: ${agent.currentTasks.map((task) => task.title).join(", ")}` : agent.description || "No current task";
+    const active = `${agent.quiet ? "no activity since" : "last active"} ${relativeTime(agent.lastActivityAt)}`;
+    return `<div class="mission-item"><div><strong>${esc(agent.name)}</strong><p>${esc(agent.role)} · ${esc(doing)}</p><p>${esc(active)} · ${plural(agent.runCount || 0, "run")}</p></div><span class="mission-badge${agent.quiet || paused ? " warning" : ""}">${esc(agent.quiet && !paused ? "quiet" : agent.status)}</span><button class="btn btn-soft btn-small" type="button" data-agent-id="${esc(agent.id)}" data-agent-status="${paused ? "idle" : "paused"}">${paused ? "Resume" : "Pause"}</button></div>`;
+  }).join("");
+  const live = jobs.slice(0, 8).map((job) => `<div class="mission-item"><div><strong>${esc(job.role || "agent")} helper</strong><p>${esc(job.task || job.id)}</p></div><span class="mission-badge">${esc(job.status)}</span></div>`).join("");
   $("agentList").innerHTML = registered + live || `<div class="mission-empty">Register an agent or start a child run.</div>`;
-  document.querySelectorAll("[data-agent-heartbeat]").forEach((button) => {
-    button.addEventListener("click", () => apiPatch(`/api/mission-control/agents/${encodeURIComponent(button.dataset.agentHeartbeat)}`, { heartbeat: true, status: "idle" }).then(refresh).catch((error) => { $("missionSummary").textContent = error.message; }));
+}
+
+function renderApprovals(notifications, subagents, incomplete) {
+  const pending = subagents.filter((job) => job.status === "awaiting_approval");
+  const notices = notifications.slice(0, 8);
+  $("approvalList").innerHTML = (incomplete ? `<div class="mission-empty">Some approvals or notifications could not be loaded.</div>` : "") + pending.map((job) => `<div class="mission-item"><div><strong>Coding approval</strong><p>${esc(job.task || job.id)}</p></div><span class="mission-badge warning">pending</span></div>`).join("")
+    + notices.map((item) => `<div class="mission-item"><div><strong>${esc(item.level || "notice")}</strong><p>${esc(item.message)}</p></div><small>${relativeTime(item.timestamp)}</small></div>`).join("")
+    || `<div class="mission-empty">No pending approvals or recent notifications.</div>`;
+}
+function renderUsage(data) {
+  if (!data) { $("usageSummary").innerHTML = `<p class="mission-entry-meta">Usage could not be loaded.</p>`; return; }
+  const totals = data.totals || {};
+  $("usageSummary").innerHTML = `<div><strong>${Number(totals.totalTokens || 0).toLocaleString()}</strong><span>tokens this period</span></div><div><strong>$${Number(totals.estimatedCostUsd || 0).toFixed(2)}</strong><span>estimated cost</span></div><div><strong>${Number(totals.requests || 0).toLocaleString()}</strong><span>requests</span></div>`;
+}
+
+function runEntry(entry) {
+  const run = entry.run;
+  const files = run.files || [];
+  const model = [run.provider, run.model].filter(Boolean).join(" · ");
+  const parts = [
+    run.question ? `<p class="mission-entry-text"><strong>Question:</strong> ${esc(run.question)}</p>` : "",
+    run.summary ? `<p class="mission-entry-text">${esc(run.summary)}</p>` : "",
+    run.error ? `<p class="mission-entry-text mission-entry-error">${esc(run.error)}</p>` : "",
+    files.length ? `<div class="mission-entry-links"><span>Files worked on:</span>${files.map((file) => `<a href="filelab.html?path=${encodeURIComponent(file)}">${esc(file)}</a>`).join("")}</div>` : "",
+    run.mayHaveChangedMore ? `<p class="mission-entry-meta">This run used tools that may have changed other files.</p>` : "",
+    files.length || run.mayHaveChangedMore ? `<div class="mission-entry-links"><a href="git-change-center.html">Review Git changes</a></div>` : "",
+    (run.children || []).length ? `<ul class="mission-children">${run.children.map((child) => `<li>${esc(child.role)} helper: ${esc(child.task)} <span class="mission-badge${child.status === "awaiting_approval" ? " warning" : ""}">${esc(child.status.replaceAll("_", " "))}</span></li>`).join("")}</ul>` : ""
+  ].join("");
+  const meta = [model, run.totalTokens ? `${Number(run.totalTokens).toLocaleString()} tokens` : ""].filter(Boolean).join(" · ");
+  const trace = run.traceId ? `<a href="audit.html?traceId=${encodeURIComponent(run.traceId)}">Audit log</a>` : "";
+  return `<li class="mission-entry mission-entry-run"><div class="mission-entry-head"><strong>${esc(entry.by)} run</strong><span class="mission-badge${["needs_input", "failed"].includes(run.status) ? " warning" : ""}">${esc(RUN_LABELS[run.status] || run.status)}</span><small>${relativeTime(entry.at)}</small></div>${meta || trace ? `<p class="mission-entry-meta">${esc(meta)}${meta && trace ? " · " : ""}${trace}</p>` : ""}${parts}</li>`;
+}
+
+function threadEntry(entry) {
+  if (entry.type === "run") return runEntry(entry);
+  if (entry.type === "status") {
+    return `<li class="mission-entry-line">${entry.by === "tracking" ? "Moved" : "You moved it"} to <strong>${esc(statusLabel(entry.to))}</strong>${entry.text ? `. ${esc(entry.text)}.` : ""} <small>${relativeTime(entry.at)}</small></li>`;
+  }
+  if (entry.type === "assignment") return `<li class="mission-entry-line">${entry.to ? `Assigned to <strong>${esc(entry.to)}</strong>` : "Unassigned"} <small>${relativeTime(entry.at)}</small></li>`;
+  return `<li class="mission-entry${entry.type === "blocker" ? " mission-entry-blocker" : ""}"><div class="mission-entry-head"><strong>${entry.type === "blocker" ? "Blocker" : "Note"}</strong><small>${relativeTime(entry.at)}</small></div><p class="mission-entry-text">${esc(entry.text)}</p></li>`;
+}
+
+function renderThread(task) {
+  $("threadTitle").textContent = task.title;
+  $("threadMeta").textContent = [statusLabel(task.status), task.goalName, plural(task.runCount, "run"), task.totalTokens ? `${Number(task.totalTokens).toLocaleString()} tokens` : ""].filter(Boolean).join(" · ");
+  $("threadPrompt").textContent = task.prompt;
+  $("threadChat").href = `index.html?missionTask=${encodeURIComponent(task.id)}`;
+  $("threadChat").textContent = task.waitingForAnswer ? "Answer in chat" : "Open chat";
+  if (document.activeElement !== $("threadAgent")) {
+    $("threadAgent").innerHTML = agentOptions();
+    $("threadAgent").value = task.agentId || "";
+  }
+  $("threadEntries").innerHTML = task.thread.length ? [...task.thread].reverse().map(threadEntry).join("") : `<li class="mission-empty">Nothing here yet. Open the chat to start a run, or add a note.</li>`;
+}
+
+async function loadThread(taskId = state.openTaskId) {
+  if (!taskId) return;
+  const request = ++threadRequest;
+  const { task } = await api(`/api/mission-control/tasks/${encodeURIComponent(taskId)}`);
+  // A slower, older answer must not replace a newer one.
+  if (request === threadRequest && state.openTaskId === taskId) renderThread(task);
+}
+async function openThread(taskId) {
+  state.openTaskId = taskId;
+  $("threadError").textContent = "";
+  $("threadText").value = "";
+  try {
+    await loadThread(taskId);
+    if (state.openTaskId === taskId && !$("threadDialog").open) $("threadDialog").showModal();
+  } catch (error) {
+    state.openTaskId = "";
+    showError(error);
+  }
+}
+async function changeThread(path, method, body) {
+  const taskId = state.openTaskId;
+  $("threadError").textContent = "";
+  try {
+    const { task } = await api(`/api/mission-control/tasks/${encodeURIComponent(taskId)}${path}`, method, body);
+    threadRequest += 1;
+    if (state.openTaskId === taskId) renderThread(task);
+    refresh().catch(showError);
+    return true;
+  } catch (error) {
+    $("threadError").textContent = error.message;
+    return false;
+  }
+}
+
+function agentOptions() {
+  return `<option value="">Unassigned</option>` + state.agents.map((agent) => `<option value="${esc(agent.id)}">${esc(agent.name)} · ${esc(agent.role)}${agent.status === "paused" ? " · paused" : ""}</option>`).join("");
+}
+function openGoalDialog() { $("goalDialog").showModal(); $("goalName").focus(); }
+function openTaskDialog() {
+  $("taskGoal").innerHTML = `<option value="">Unassigned</option>` + state.goals.map((goal) => `<option value="${esc(goal.id)}">${esc(goal.name)}</option>`).join("");
+  $("taskAgent").innerHTML = agentOptions();
+  $("taskDialog").showModal();
+  $("taskTitle").focus();
+}
+function openAgentDialog() { $("agentDialog").showModal(); $("agentName").focus(); }
+function submitForm(name, path, readBody) {
+  $(`${name}Form`).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api(path, "POST", readBody());
+      $(`${name}Form`).reset();
+      $(`${name}Dialog`).close();
+      await refresh();
+    } catch (error) { showError(error); }
   });
 }
-function renderApprovals(notifications, subagents) { const pending = subagents.filter((job) => job.status === "awaiting_approval"); const notices = notifications.slice(0, 8); $("approvalList").innerHTML = pending.map((job) => `<div class="mission-item"><div><strong>Coding approval</strong><p>${esc(job.task || job.id)}</p></div><span class="mission-badge warning">pending</span></div>`).join("") + notices.map((item) => `<div class="mission-item"><div><strong>${esc(item.level || "notice")}</strong><p>${esc(item.message)}</p></div><small>${relativeTime(item.timestamp)}</small></div>`).join("") || `<div class="mission-empty">No pending approvals or recent notifications.</div>`; }
-function renderUsage(data) { const totals = data.totals || {}; $("usageSummary").innerHTML = `<div><strong>${Number(totals.totalTokens || 0).toLocaleString()}</strong><span>tokens this period</span></div><div><strong>$${Number(totals.estimatedCostUsd || 0).toFixed(2)}</strong><span>estimated cost</span></div><div><strong>${Number(totals.requests || 0).toLocaleString()}</strong><span>requests</span></div>`; }
-function openGoalDialog() { $("goalDialog").showModal(); $("goalName").focus(); }
-function openTaskDialog() { $("taskGoal").innerHTML = `<option value="">Unassigned</option>` + state.goals.map((goal) => `<option value="${esc(goal.id)}">${esc(goal.name)}</option>`).join(""); $("taskAgent").innerHTML = `<option value="">Unassigned</option>` + state.agents.map((agent) => `<option value="${esc(agent.id)}">${esc(agent.name)} · ${esc(agent.role)}</option>`).join(""); $("taskDialog").showModal(); $("taskTitle").focus(); }
-function openAgentDialog() { $("agentDialog").showModal(); $("agentName").focus(); }
-$("newGoalBtn").addEventListener("click", openGoalDialog); $("newTaskBtn").addEventListener("click", openTaskDialog); $("newAgentBtn").addEventListener("click", openAgentDialog); $("refreshBtn").addEventListener("click", () => refresh().catch((error) => { $("missionSummary").textContent = error.message; }));
-$("goalForm").addEventListener("submit", async (event) => { event.preventDefault(); try { await apiPost("/api/mission-control/goals", { name: $("goalName").value.trim(), outcome: $("goalOutcome").value.trim() }); $("goalDialog").close(); await refresh(); } catch (error) { $("missionSummary").textContent = error.message; } });
-$("taskForm").addEventListener("submit", async (event) => { event.preventDefault(); try { await apiPost("/api/mission-control/tasks", { title: $("taskTitle").value.trim(), prompt: $("taskPrompt").value.trim(), role: $("taskRole").value, goalId: $("taskGoal").value, agentId: $("taskAgent").value }); $("taskDialog").close(); await refresh(); } catch (error) { $("missionSummary").textContent = error.message; } });
-$("agentForm").addEventListener("submit", async (event) => { event.preventDefault(); try { await apiPost("/api/mission-control/agents", { name: $("agentName").value.trim(), role: $("agentRole").value, description: $("agentDescription").value.trim() }); $("agentDialog").close(); await refresh(); } catch (error) { $("missionSummary").textContent = error.message; } });
+
+$("newGoalBtn").addEventListener("click", openGoalDialog);
+$("newTaskBtn").addEventListener("click", openTaskDialog);
+$("newAgentBtn").addEventListener("click", openAgentDialog);
+$("refreshBtn").addEventListener("click", () => refresh().catch(showError));
+submitForm("goal", "/api/mission-control/goals", () => ({ name: $("goalName").value.trim(), outcome: $("goalOutcome").value.trim() }));
+submitForm("task", "/api/mission-control/tasks", () => ({ title: $("taskTitle").value.trim(), prompt: $("taskPrompt").value.trim(), role: $("taskRole").value, goalId: $("taskGoal").value, agentId: $("taskAgent").value }));
+submitForm("agent", "/api/mission-control/agents", () => ({ name: $("agentName").value.trim(), role: $("agentRole").value, description: $("agentDescription").value.trim() }));
+$("taskList").addEventListener("change", (event) => {
+  const select = event.target.closest(".mission-status");
+  if (select) api(`/api/mission-control/tasks/${encodeURIComponent(select.dataset.taskId)}`, "PATCH", { status: select.value }).then(refresh).catch(showError);
+});
+$("taskList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-open-thread]");
+  if (button) openThread(button.dataset.openThread);
+});
+$("agentList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-agent-id]");
+  if (button) api(`/api/mission-control/agents/${encodeURIComponent(button.dataset.agentId)}`, "PATCH", { status: button.dataset.agentStatus }).then(refresh).catch(showError);
+});
+$("threadForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const type = event.submitter?.value === "blocker" ? "blocker" : "note";
+  if (await changeThread("/thread", "POST", { type, text: $("threadText").value.trim() })) $("threadText").value = "";
+});
+$("threadAgent").addEventListener("change", () => changeThread("", "PATCH", { agentId: $("threadAgent").value }));
+$("threadDialog").addEventListener("close", () => { state.openTaskId = ""; });
 document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => $(button.dataset.closeDialog)?.close()));
-$("themeToggle").addEventListener("click", () => { const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = next; localStorage.setItem("remote-ai-access-theme", next); }); document.documentElement.dataset.theme = localStorage.getItem("remote-ai-access-theme") || "light";
-refresh().catch((error) => { $("missionSummary").textContent = `Unable to load Mission Control: ${error.message}`; }); setInterval(() => refresh().catch(() => {}), 15000);
+$("themeToggle").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("remote-ai-access-theme", next);
+});
+document.documentElement.dataset.theme = localStorage.getItem("remote-ai-access-theme") || "light";
+
+refresh().catch((error) => { $("missionSummary").textContent = `Unable to load Mission Control: ${error.message}`; }).then(() => {
+  const taskId = new URLSearchParams(window.location.search).get("task");
+  if (taskId) openThread(taskId);
+});
+setInterval(() => {
+  // Leave the board alone while someone is choosing a status.
+  if (!document.activeElement?.matches?.(".mission-status")) refresh().catch(() => {});
+  loadThread().catch(() => {});
+}, 15000);

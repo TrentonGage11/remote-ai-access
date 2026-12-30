@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
   <title>Mission Control | Remote AI Access</title>
-  <link rel="stylesheet" href="styles.css?v=20261102a" />
+  <link rel="stylesheet" href="styles.css?v=20261230a" />
 </head>
 <body>
   <main class="docs-shell mission-shell">
@@ -29,7 +29,14 @@
   </main>
   <dialog id="goalDialog" class="mission-dialog"><form method="dialog" id="goalForm"><h2>New goal</h2><label>Goal name<input id="goalName" required maxlength="120" /></label><label>Outcome<textarea id="goalOutcome" rows="4" maxlength="1000"></textarea></label><div class="dialog-actions"><button class="btn btn-soft" type="button" data-close-dialog="goalDialog">Cancel</button><button class="btn" value="default">Save goal</button></div></form></dialog>
   <dialog id="taskDialog" class="mission-dialog"><form method="dialog" id="taskForm"><h2>New task</h2><label>Task title<input id="taskTitle" required maxlength="140" /></label><label>Goal<select id="taskGoal"></select></label><label>Assigned role<select id="taskRole"><option>researcher</option><option>engineer</option><option>reviewer</option><option>manager</option></select></label><label>Assigned agent<select id="taskAgent"></select></label><label>Prompt<textarea id="taskPrompt" rows="6" required maxlength="8000"></textarea></label><div class="dialog-actions"><button class="btn btn-soft" type="button" data-close-dialog="taskDialog">Cancel</button><button class="btn" value="default">Create task</button></div></form></dialog>
+  <dialog id="threadDialog" class="mission-dialog mission-thread" aria-labelledby="threadTitle">
+    <div class="panel-heading"><div><p class="eyebrow">Task thread</p><h2 id="threadTitle"></h2><p id="threadMeta" class="mission-entry-meta"></p></div><button class="btn btn-soft" type="button" data-close-dialog="threadDialog">Close</button></div>
+    <details><summary>Task prompt</summary><p id="threadPrompt" class="mission-entry-text"></p></details>
+    <div class="mission-thread-controls"><label>Assigned agent<select id="threadAgent"></select></label><a id="threadChat" class="btn" href="index.html">Open chat</a></div>
+    <form id="threadForm"><label>Add to the thread<textarea id="threadText" rows="2" required maxlength="4000"></textarea></label><div class="dialog-actions"><span id="threadError" class="mission-entry-error" role="alert"></span><button class="btn btn-soft" value="blocker">Mark blocked</button><button class="btn" value="note">Add note</button></div></form>
+    <ol id="threadEntries" class="mission-entries"></ol>
+  </dialog>
   <dialog id="agentDialog" class="mission-dialog"><form method="dialog" id="agentForm"><h2>Register agent</h2><label>Agent name<input id="agentName" required maxlength="120" /></label><label>Role<select id="agentRole"><option>researcher</option><option>engineer</option><option>reviewer</option><option>manager</option></select></label><label>Description<textarea id="agentDescription" rows="4" maxlength="1000"></textarea></label><div class="dialog-actions"><button class="btn btn-soft" type="button" data-close-dialog="agentDialog">Cancel</button><button class="btn" value="default">Register</button></div></form></dialog>
-  <script src="api-auth.js"></script><script type="module" src="mission-control.js?v=20261102a"></script>
+  <script src="api-auth.js"></script><script type="module" src="mission-control.js?v=20261230a"></script>
 </body>
 </html>
