@@ -1799,7 +1799,11 @@ function renderBundlePreview(data) {
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.addEventListener("change", () => { selectedBundleMetadata.gitHistory = checkbox.checked; });
-      label.append(checkbox, document.createTextNode(" Restore portable Git history as remote bundle refs"));
+      const details = data.metadata.gitHistoryDetails || {};
+      if (details.ok === false) checkbox.disabled = true;
+      label.append(checkbox, document.createTextNode(details.ok === false
+        ? ` Git history cannot be imported: ${details.error}`
+        : ` Import Git history (${details.branches} branch(es), ${details.tags} tag(s), ${formatByteSize(details.bytes || 0)}) next to your own branches`));
       bundlePreviewEl.append(label);
     }
     if (metadata.snapshots) {
@@ -1832,7 +1836,8 @@ bundleExportBtnEl?.addEventListener("click", async () => {
     link.click();
     URL.revokeObjectURL(link.href);
     const metadata = data.metadata ? ` plus ${data.metadata.snapshots} snapshots, ${data.metadata.recipes} recipes, and ${data.metadata.audit} audit entries` : "";
-    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}. Keep the password safe.`;
+    const history = data.metadata?.gitHistory ? " Git history is included." : data.metadata?.gitHistoryReason ? ` Git history was left out: ${data.metadata.gitHistoryReason}.` : "";
+    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history} Keep the password safe.`;
   } catch (error) {
     bundleStatusEl.textContent = `Bundle export error: ${error.message}`;
   }
@@ -1853,7 +1858,10 @@ bundleRestoreBtnEl?.addEventListener("click", async () => {
   try {
     const data = await apiJson("/api/files/bundles/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bundle: selectedBundleText, password: String(bundlePasswordInputEl.value || ""), paths: [...selectedBundlePaths], conflict: bundleConflictSelectEl.value, restoreMetadata: selectedBundleMetadata }) });
     const metadata = data.metadataRestored ? ` Imported ${data.metadataRestored.recipes} recipe(s) and ${data.metadataRestored.audit} audit entr${data.metadataRestored.audit === 1 ? "y" : "ies"}.` : "";
-    bundleStatusEl.textContent = `Restored ${data.restored.length} files; skipped ${data.skipped.length}.${metadata}`;
+    const history = data.gitHistory
+      ? ` Git history ${data.gitHistory.alreadyImported ? "was already imported" : "imported"}: ${data.gitHistory.branches} branch(es) and ${data.gitHistory.tags} tag(s) under ${data.gitHistory.namespace}.`
+      : "";
+    bundleStatusEl.textContent = `Restored ${data.restored.length} files; skipped ${data.skipped.length}.${metadata}${history}`;
     await loadDirectory(currentDir);
   } catch (error) {
     bundleStatusEl.textContent = `Bundle restore error: ${error.message}`;

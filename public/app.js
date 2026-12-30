@@ -1,6 +1,15 @@
 import katex from "/vendor/katex/katex.mjs";
 import { disclosureKey, getJobRecoveryMessage, hasRecoveredJob } from "./chat-job-recovery.js";
 import {
+  offlineDraftKey,
+  OFFLINE_DRAFT_MAX_CHARS,
+  pruneOfflineDrafts,
+  readOfflineDraft,
+  recallWorkspace,
+  rememberWorkspace,
+  writeOfflineDraft
+} from "./offline-drafts.js";
+import {
   isValidCatalogModelTag,
   providerAgentModelOptions,
   providerDefaultModel,
@@ -115,7 +124,6 @@ const FILELAB_SYNTAX_THEME_KEY = "filelab-syntax-theme";
 const CHAT_STATE_KEY = "remote-ai-access-chat-state-v1";
 const HISTORY_EXPORT_KEY = "remote-ai-access-history-v1";
 const CHAT_BACKUPS_KEY = "remote-ai-access-chat-backups-v1";
-const OFFLINE_DRAFT_KEY_PREFIX = "remote-ai-access-offline-draft-v1:";
 const CONTEXT_GLOBAL_KEY = "remote-ai-access-context-global-v1";
 const CONTEXT_PREAMBLE_MAX_CHARS = 8000;
 const CONTEXT_MAX_ENTRIES = 60;
@@ -535,11 +543,18 @@ async function loadWorkspaceInfo() {
 
     const code = normalizeWorkspaceCode(data?.workspaceCode) || "default";
     activeWorkspaceCode = code;
+    rememberWorkspace(browserStorage(), code);
     workspaceBadgeEl.textContent = `Workspace: ${code}`;
     if (workspaceCodeInputEl && !workspaceCodeInputEl.value) {
       workspaceCodeInputEl.value = code;
     }
   } catch {
+    const remembered = normalizeWorkspaceCode(recallWorkspace(browserStorage()));
+    if (remembered) {
+      activeWorkspaceCode = remembered;
+      workspaceBadgeEl.textContent = `Workspace: ${remembered} (offline)`;
+      return;
+    }
     workspaceBadgeEl.textContent = "Workspace: unknown";
   }
 }
@@ -568,6 +583,7 @@ async function switchWorkspace() {
     }
 
     activeWorkspaceCode = code;
+    rememberWorkspace(browserStorage(), code);
     const url = new URL(window.location.href);
     url.searchParams.delete("access_code");
     window.location.replace(url.toString());
@@ -732,7 +748,7 @@ function saveState() {
     if (!storageSet(HISTORY_EXPORT_KEY, JSON.stringify(state, null, 2))) {
       storageRemove(HISTORY_EXPORT_KEY);
     }
-    return;
+    return true;
   }
 
   // Last-resort recovery when quota is exhausted.
@@ -743,33 +759,60 @@ function saveState() {
     if (statusEl) {
       statusEl.textContent = "Warning: chat history could not be saved (browser storage full/unavailable).";
     }
+    return false;
+  }
+  return true;
+}
+
+function browserStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
   }
 }
 
-function offlineDraftKey() {
-  return `${OFFLINE_DRAFT_KEY_PREFIX}${activeWorkspaceCode}`;
+function reportReliabilityEvent(event) {
+  if (!navigator.onLine) return;
+  fetch("/api/operations/client-events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event })
+  }).catch(() => {});
 }
 
+let draftSaveFailed = false;
+
 function saveOfflineDraft() {
-  if (!promptEl) return;
-  const value = String(promptEl.value || "");
-  if (value.trim()) storageSet(offlineDraftKey(), JSON.stringify({ value: value.slice(0, 50_000), savedAt: Date.now(), expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000 }));
-  else storageRemove(offlineDraftKey());
+  if (!promptEl) return "cleared";
+  const result = writeOfflineDraft(browserStorage(), activeWorkspaceCode, promptEl.value);
+  if (result === "failed" && !draftSaveFailed) {
+    reportReliabilityEvent("draft-save-failed");
+    if (statusEl) statusEl.textContent = "This draft is not saved: browser storage is full or blocked. Copy it before you leave.";
+  }
+  draftSaveFailed = result === "failed";
+  return result;
+}
+
+function describeOfflineDraft(result) {
+  if (result === "failed") return "Offline: this draft could not be saved. Copy it before you leave.";
+  if (result === "truncated") return `Offline: only the first ${OFFLINE_DRAFT_MAX_CHARS.toLocaleString()} characters of your draft are saved.`;
+  if (result === "cleared") return "Offline: reconnect to send.";
+  return "Offline: your draft is saved locally; reconnect to send.";
 }
 
 function restoreOfflineDraft() {
-  const raw = storageGet(offlineDraftKey());
-  let value = "";
-  try {
-    const parsed = JSON.parse(raw || "");
-    if (parsed.expiresAt > Date.now()) value = String(parsed.value || "");
-    else storageRemove(offlineDraftKey());
-  } catch { value = String(raw || ""); }
+  if (pruneOfflineDrafts(browserStorage()) > 0) reportReliabilityEvent("draft-expired");
+  const value = readOfflineDraft(browserStorage(), activeWorkspaceCode);
   if (value && promptEl && !promptEl.value) {
     promptEl.value = value;
     statusEl.textContent = navigator.onLine ? "Recovered an unsent draft from this workspace." : "Offline draft recovered; reconnect before sending.";
+    if (navigator.onLine) reportReliabilityEvent("draft-recovered");
+    else recoveredOffline = true;
   }
 }
+
+let recoveredOffline = false;
 
 async function loadMissionTaskPrompt() {
   const taskId = new URLSearchParams(window.location.search).get("missionTask");
@@ -969,6 +1012,16 @@ function formatScheduleDate(value) {
   return Number.isFinite(date.getTime()) ? date.toLocaleString() : String(value);
 }
 
+function describeScheduleTiming(schedule) {
+  if (!schedule.enabled) return "disabled";
+  const trigger = schedule.gitTrigger;
+  if (!trigger) return `next ${formatScheduleDate(schedule.nextRunAt)}`;
+  if (trigger.status === "error") return `cannot read Git (${trigger.errors}x): ${trigger.lastError} · retry ${formatScheduleDate(trigger.retryAt)}`;
+  if (trigger.status === "pending") return `change seen ${formatScheduleDate(trigger.pendingSince)}, waiting for edits to settle`;
+  if (trigger.status === "running") return "running";
+  return `watching for changes · ${trigger.runs} run${trigger.runs === 1 ? "" : "s"}`;
+}
+
 function renderRecipeSchedules(schedules) {
   if (!recipeSchedulesListEl) return;
   recipeSchedulesListEl.innerHTML = "";
@@ -980,13 +1033,13 @@ function renderRecipeSchedules(schedules) {
   }
   for (const schedule of schedules) {
     const item = document.createElement("li");
-    item.dataset.status = schedule.lastJobStatus === "failed" ? "error" : schedule.enabled ? "ok" : "pending";
+    item.dataset.status = schedule.lastJobStatus === "failed" || schedule.gitTrigger?.status === "error" ? "error" : schedule.enabled ? "ok" : "pending";
     const title = document.createElement("strong");
     title.textContent = schedule.name;
     const meta = document.createElement("div");
     meta.className = "tab-meta";
     const gitLabel = schedule.gitChange?.enabled ? ` · Git change${schedule.gitChange.branch ? ` on ${schedule.gitChange.branch}` : ""}` : "";
-    meta.textContent = `${schedule.kind} · ${schedule.provider}:${schedule.model}${gitLabel} · ${schedule.enabled ? `next ${formatScheduleDate(schedule.nextRunAt)}` : "disabled"}${schedule.lastJobStatus ? ` · last ${schedule.lastJobStatus}` : ""}`;
+    meta.textContent = `${schedule.kind} · ${schedule.provider}:${schedule.model}${gitLabel} · ${describeScheduleTiming(schedule)}${schedule.lastJobStatus ? ` · last ${schedule.lastJobStatus}` : ""}`;
     const controls = document.createElement("div");
     controls.className = "queue-job-controls";
     const toggle = document.createElement("button");
@@ -4046,8 +4099,8 @@ async function loadModelCatalog() {
 
 async function sendPrompt() {
   if (sendInFlight || !navigator.onLine) {
-    saveOfflineDraft();
-    if (statusEl) statusEl.textContent = navigator.onLine ? "A request is already in progress." : "Offline: your draft is saved locally; reconnect to send.";
+    const saved = saveOfflineDraft();
+    if (statusEl) statusEl.textContent = navigator.onLine ? "A request is already in progress." : describeOfflineDraft(saved);
     return;
   }
   const chat = getActiveChat();
@@ -4069,10 +4122,11 @@ async function sendPrompt() {
   if (chat.title === "New chat") {
     chat.title = shortTitleFromMessage(text) || "New chat";
   }
-  saveState();
+  const messageSaved = saveState();
   renderAll();
   promptEl.value = "";
-  storageRemove(offlineDraftKey());
+  // Keep the draft as the only copy when the browser could not store the chat.
+  if (messageSaved) storageRemove(offlineDraftKey(activeWorkspaceCode));
   clearFailedRetryTarget();
 
   sendInFlight = true;
@@ -4676,9 +4730,19 @@ promptEl.addEventListener("input", saveOfflineDraft);
 function updateOfflineControls() {
   if (!sendBtnEl) return;
   sendBtnEl.disabled = !navigator.onLine || sendInFlight;
-  if (!navigator.onLine && statusEl) statusEl.textContent = "Offline: your draft is saved locally; reconnect to send.";
+  if (!navigator.onLine && statusEl) statusEl.textContent = describeOfflineDraft(promptEl?.value.trim() ? saveOfflineDraft() : "cleared");
 }
-addEventListener("online", updateOfflineControls);
+addEventListener("online", async () => {
+  updateOfflineControls();
+  if (recoveredOffline) {
+    recoveredOffline = false;
+    reportReliabilityEvent("draft-recovered-offline");
+  }
+  if (statusEl?.textContent.startsWith("Offline")) {
+    statusEl.textContent = promptEl?.value.trim() ? "Back online. Your draft is ready to send." : "Back online.";
+  }
+  if (workspaceBadgeEl?.textContent.endsWith("(offline)")) await loadWorkspaceInfo();
+});
 addEventListener("offline", updateOfflineControls);
 
 if (workspaceSwitchBtnEl) {
