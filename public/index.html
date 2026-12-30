@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Remote AI Access</title>
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <meta name="theme-color" content="#0d2b20" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -428,12 +428,7 @@
         </section>
       </section>
     </main>
-    <script>
-      if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-      const banner = document.getElementById("offlineBanner");
-      const update = () => { if (banner) banner.hidden = navigator.onLine; };
-      addEventListener("online", update); addEventListener("offline", update); update();
-    </script>
+    <script src="pwa.js"></script>
 
     <div id="commandPalette" class="command-palette" hidden>
       <div class="command-palette-backdrop" data-command-palette-close></div>
@@ -449,6 +444,6 @@
     </div>
 
     <script src="api-auth.js?v=20260822a"></script>
-    <script type="module" src="app.js?v=20261031h"></script>
+    <script type="module" src="app.js?v=20261230a"></script>
   </body>
 </html>

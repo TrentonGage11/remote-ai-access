@@ -8,8 +8,10 @@ and **planned** has not been implemented yet.
 
 ## Next recommended slice
 
-Harden the newly deployed triggers, Git-history import, and offline recovery with
-production telemetry before adding deeper parser-specific indexing.
+Deploy the hardened triggers, Git-history import, and offline recovery, then watch
+the Reliability card on the Live Resource Monitor before adding deeper
+parser-specific indexing. The hardening is implemented and tested locally but not
+deployed yet.
 
 ## Current Delivery Batch
 
@@ -42,6 +44,7 @@ Status: deployed
 - Missed-run policy and overlap prevention
 - Queue integration, notifications, evidence, and audit records
 - Optional Git-change triggers support branch/path filters, debounce, queue integration, and audit records
+- Hardening (not deployed yet): triggers compare file content per path, ignore Git failures and the recipe's own edits, back off after errors, and run after six debounce periods at the latest
 
 ### 3. File Lab Workspace Search
 
@@ -95,7 +98,8 @@ Status: deployed; portable Git-history import is opt-in and bounded
 - Import preview, conflict policy, and selective file restore
 - Optional recipe and audit-history restore, with imported recipes disabled by default
 - Git snapshot references remain previewable; an opt-in Git bundle can import history as remote refs without replacing `.git`
-- Bundle payloads are capped at 25 MiB with a bundle-only 40 MiB JSON request ceiling
+- Bundle payloads, including Git history, are capped at 25 MiB and 500 files with a bundle-only 48 MiB JSON request ceiling
+- Hardening (not deployed yet): history is checked and imported before any file is written, a failed restore removes it again, and importing the same bundle twice makes no second copy
 
 ## Follow-up Features
 
@@ -161,6 +165,11 @@ Status: deployed; offline draft recovery included
 Installable UI shell, offline fallback, cached static assets, explicit offline
 status, and seven-day workspace-scoped unsent draft recovery are deployed. API
 actions remain network-only and are not silently queued.
+
+Correction (Dec 30, 2026): the deployed page never registers its service worker,
+because the Content Security Policy blocks the inline script that does it, so
+offline start does not work in production. The fix is implemented but not
+deployed yet.
 
 ### Share Analytics
 
