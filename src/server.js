@@ -2682,9 +2682,9 @@ async function gitTriggerFileSignature(relativePath) {
   }
 }
 
-function readWorkspaceGitTriggerState(workspaceCode) {
-  return workspaceContextStore.run(workspaceContextForCode(workspaceCode), () =>
-    readGitTriggerState((args) => runGit(args, true), gitTriggerFileSignature));
+function readWorkspaceGitTriggerState(schedule) {
+  return workspaceContextStore.run(workspaceContextForCode(schedule.workspaceCode), () =>
+    readGitTriggerState((args) => runGit(args, true), gitTriggerFileSignature, schedule.gitChange.paths));
 }
 
 function listWorkspaceGitTriggerChanges(workspaceCode, previous, current) {
@@ -2707,7 +2707,7 @@ async function pollGitRecipeTrigger(schedule, readState, now) {
     resetGitTrigger(schedule);
     reliabilityTelemetry.record(schedule.workspaceCode, "git-trigger-recovered");
   }
-  const current = await readState(schedule.workspaceCode);
+  const current = await readState(schedule);
   const previous = schedule.gitState;
   let dirty = clearGitTriggerError(schedule);
   if (!previous) {
@@ -2733,11 +2733,12 @@ async function pollGitRecipeTrigger(schedule, readState, now) {
 
 async function pollGitRecipeTriggers() {
   try {
-    // Recipes in the same workspace share one Git read per poll.
+    // Recipes with the same workspace and path filter share one Git read per poll.
     const states = new Map();
-    const readState = (workspaceCode) => {
-      if (!states.has(workspaceCode)) states.set(workspaceCode, readWorkspaceGitTriggerState(workspaceCode));
-      return states.get(workspaceCode);
+    const readState = (schedule) => {
+      const key = JSON.stringify([schedule.workspaceCode, schedule.gitChange.paths]);
+      if (!states.has(key)) states.set(key, readWorkspaceGitTriggerState(schedule));
+      return states.get(key);
     };
     for (const schedule of [...agentRecipeScheduleStore.values()]) {
       try {
@@ -2799,7 +2800,7 @@ async function finishScheduledAgentRecipeJob(job) {
     // Without a new baseline the recipe's own edits could trigger it again.
     resetGitTrigger(schedule);
     try {
-      const current = await readWorkspaceGitTriggerState(schedule.workspaceCode);
+      const current = await readWorkspaceGitTriggerState(schedule);
       const changes = baseline && !job.gitTouchAll
         ? await listWorkspaceGitTriggerChanges(schedule.workspaceCode, baseline, current)
         : { paths: [], unknown: false, branchChanged: false };
@@ -2853,7 +2854,7 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
     const context = workspaceContextForCode(schedule.workspaceCode);
     context.ownerSub = schedule.ownerSub || "";
     await workspaceContextStore.run(context, async () => {
-      const gitState = schedule.gitChange?.enabled ? await readWorkspaceGitTriggerState(schedule.workspaceCode) : null;
+      const gitState = schedule.gitChange?.enabled ? await readWorkspaceGitTriggerState(schedule) : null;
       const syntheticReq = {
         body: {
           provider: schedule.provider,

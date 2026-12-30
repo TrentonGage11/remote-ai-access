@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { isManagedGitPath, parseGitStatusPorcelain } from "./git-change-center.js";
 import { normalizeGitChangeTrigger } from "./agent-recipe-schedule.js";
 
 const MAX_TRACKED_PATHS = 2000;
+const SIGNATURE_BATCH = 50;
 const MAX_WAIT_DEBOUNCE_MULTIPLIER = 6;
 const BASE_BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 15 * 60_000;
@@ -59,9 +61,11 @@ function requireGit(result, label) {
  * Reads the workspace Git state. Throws when Git cannot answer, so that a
  * timeout or a locked repository is never mistaken for a change.
  * runGit(args) resolves to { stdout, stderr, code }; signature(path) resolves
- * to a string that changes when the file's content does.
+ * to a string that changes when the file's content does. With patterns, only
+ * matching paths are kept, so other files cannot use up the limit. Paths over
+ * the limit are kept as one digest, which still shows that something changed.
  */
-export async function readGitTriggerState(runGit, signature) {
+export async function readGitTriggerState(runGit, signature, patterns = []) {
   const branch = requireGit(await runGit(["branch", "--show-current"]), "git branch").trim();
   const headResult = await runGit(["rev-parse", "--verify", "-q", "HEAD"]);
   // An unborn branch exits non-zero without a message.
@@ -73,10 +77,26 @@ export async function readGitTriggerState(runGit, signature) {
     .flatMap((item) => [item.path, item.originalPath])
     .filter(Boolean)
     .map(normalizeGitTriggerPath)
-    .filter((item) => item && !isManagedGitPath(item)))].sort();
+    .filter((item) => item && !isManagedGitPath(item))
+    .filter((item) => !patterns.length || patterns.some((pattern) => globPathMatches(pattern, item))))].sort();
   const files = {};
-  for (const item of paths.slice(0, MAX_TRACKED_PATHS)) files[item] = await signature(item);
-  return { branch, head, files, overflow: Math.max(0, paths.length - MAX_TRACKED_PATHS) };
+  const omitted = createHash("sha256");
+  for (let start = 0; start < paths.length; start += SIGNATURE_BATCH) {
+    const batch = paths.slice(start, start + SIGNATURE_BATCH);
+    const values = await Promise.all(batch.map((item) => signature(item)));
+    batch.forEach((item, index) => {
+      if (start + index < MAX_TRACKED_PATHS) files[item] = values[index];
+      else omitted.update(`${item}\0${values[index]}\0`);
+    });
+  }
+  return { branch, head, files, overflow: paths.length > MAX_TRACKED_PATHS ? omitted.digest("hex") : "" };
+}
+
+/** Says whether a path sorts after the tracked ones, so only the digest covers it. */
+function omittedPathTest(state) {
+  if (!state.overflow) return () => false;
+  const last = Object.keys(state.files).reduce((max, item) => (item > max ? item : max), "");
+  return (item) => item > last;
 }
 
 /**
@@ -104,13 +124,17 @@ export async function listGitTriggerChanges(previous, current, runGit, signature
     const seen = previous.files[item];
     if (seen === undefined || seen !== await signature(item)) changed.add(item);
   }
+  // A path that only crossed the limit is not a change by itself.
+  const omittedBefore = omittedPathTest(previous);
+  const omittedNow = omittedPathTest(current);
   for (const [item, value] of Object.entries(current.files)) {
+    if (previous.files[item] === undefined && omittedBefore(item)) continue;
     if (previous.files[item] !== value && !(previous.files[item] === undefined && committed.has(item))) changed.add(item);
   }
   for (const item of Object.keys(previous.files)) {
-    if (current.files[item] === undefined && !committed.has(item)) changed.add(item);
+    if (current.files[item] === undefined && !committed.has(item) && !omittedNow(item)) changed.add(item);
   }
-  if ((previous.overflow || 0) !== (current.overflow || 0)) unknown = true;
+  if (previous.overflow !== current.overflow) unknown = true;
   return { paths: [...changed], unknown, branchChanged: previous.branch !== current.branch };
 }
 

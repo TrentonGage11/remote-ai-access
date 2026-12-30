@@ -132,6 +132,33 @@ test("a lost previous commit runs the recipe rather than missing a change", asyn
   assert.equal(gitChangesMatchTrigger(trigger([], "release"), "main", changes), false);
 });
 
+test("sees changes past the tracked-path limit, without blaming paths that only cross it", async () => {
+  const paths = Array.from({ length: 2000 }, (_, index) => `m/${String(index).padStart(4, "0")}.txt`);
+  const signatures = {};
+  const signature = async (item) => signatures[item] || "same";
+  const read = (list, patterns) => readGitTriggerState(async (args) => ({
+    stdout: args[0] === "branch" ? "main\n" : args[0] === "rev-parse" ? "abc\n" : `## main\0${list.map((item) => `?? ${item}\0`).join("")}`,
+    stderr: "", code: 0
+  }), signature, patterns);
+  const changes = (before, after) => listGitTriggerChanges(before, after, async () => ({ stdout: "", code: 0 }), signature);
+
+  const before = await read([...paths, "z-old.txt"]);
+  assert.equal((await changes(before, await read([...paths, "z-old.txt"]))).unknown, false);
+  assert.equal((await changes(before, await read([...paths, "z-new.txt"]))).unknown, true);
+  signatures["z-old.txt"] = "edited";
+  assert.equal((await changes(before, await read([...paths, "z-old.txt"]))).unknown, true);
+
+  // A new early file pushes the last tracked path over the limit, and back.
+  const shifted = await read(["a.txt", ...paths, "z-old.txt"]);
+  assert.deepEqual((await changes(before, shifted)).paths, ["a.txt"]);
+  assert.deepEqual((await changes(shifted, before)).paths, ["a.txt"]);
+
+  // Files outside the filter are not tracked, so they cannot hide or cause a run.
+  const filtered = await read([...paths, "z-old.txt"], ["z-*"]);
+  assert.deepEqual(Object.keys(filtered.files), ["z-old.txt"]);
+  assert.equal(filtered.overflow, "");
+});
+
 test("waits for quiet, but not forever", () => {
   const minute = 60_000;
   const schedule = { gitChange: trigger() };
