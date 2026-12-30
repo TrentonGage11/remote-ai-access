@@ -19,6 +19,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, timi
 import { pipeline } from "stream/promises";
 import { resolveProviderMessageContext } from "./chat-context.js";
 import { buildBoundedAgentConversation, serializeBoundedToolOutput } from "./compatible-agent-context.js";
+import { createNightlyWorkspaceBackup, readNightlyBackupConfig } from "./nightly-workspace-backup.js";
 import {
   agentToolPolicySummary,
   filterAgentToolDefinitions,
@@ -143,10 +144,7 @@ const requireWorkspaceAllowList = String(process.env.WORKSPACE_REQUIRE_ALLOWLIST
 const enableAutoSessionBranching = String(process.env.ENABLE_AUTO_SESSION_BRANCH || "false").trim().toLowerCase() === "true";
 const sessionBranchPrefixRaw = String(process.env.SESSION_BRANCH_PREFIX || "session").trim().toLowerCase() || "session";
 const sessionBranchPrefix = sessionBranchPrefixRaw.replace(/[^a-z0-9/_-]/g, "").replace(/^\/+|\/+$/g, "") || "session";
-const enableNightlyWorkspaceBackup = String(process.env.ENABLE_NIGHTLY_WORKSPACE_BACKUP || "true").trim().toLowerCase() === "true";
-const workspaceBackupRoot = path.resolve(process.env.WORKSPACE_BACKUP_ROOT || path.join(sandboxBaseRoot, "_backups"));
-const workspaceBackupUtcHour = Math.max(0, Math.min(23, Number(process.env.WORKSPACE_BACKUP_UTC_HOUR || 3)));
-const workspaceBackupRetentionDays = Math.max(1, Math.min(365, Number(process.env.WORKSPACE_BACKUP_RETENTION_DAYS || 21)));
+const nightlyBackupConfig = readNightlyBackupConfig(process.env, { sandboxRoot: sandboxBaseRoot });
 const workspaceGitRemoteRoot = path.resolve(process.env.WORKSPACE_GIT_REMOTE_ROOT || path.join(sandboxBaseRoot, "workspace-remotes"));
 const workspaceGitRemoteName = String(process.env.WORKSPACE_GIT_REMOTE_NAME || "origin").trim() || "origin";
 const workspaceGitSshHost = String(process.env.WORKSPACE_GIT_SSH_HOST || "").trim();
@@ -324,7 +322,6 @@ const terminalHostFallbackCommands = new Set(
 );
 const terminalVfaCommand = String(process.env.TERMINAL_VFA_COMMAND || "").trim();
 const terminalVfaScript = String(process.env.TERMINAL_VFA_SCRIPT || "../VFA/vfa.py").trim() || "../VFA/vfa.py";
-let workspaceBackupTimer = null;
 let lastAuditRetentionRunAt = 0;
 let lastUsageRetentionRunAt = 0;
 let fileShareWriteQueue = Promise.resolve();
@@ -1694,21 +1691,6 @@ async function getGitChangeCenterStatus() {
   };
 }
 
-async function runGitInRepo(repoRoot, args, allowFail = false) {
-  try {
-    return await execFileAsync("git", args, { cwd: repoRoot, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
-  } catch (error) {
-    if (allowFail) {
-      return {
-        stdout: String(error?.stdout || ""),
-        stderr: String(error?.stderr || ""),
-        code: Number.isFinite(Number(error?.code)) ? Number(error.code) : 1
-      };
-    }
-    throw error;
-  }
-}
-
 function getWorkspaceGitRemoteName() {
   return workspaceGitRemoteName;
 }
@@ -1888,103 +1870,6 @@ async function ensureWorkspaceSessionBranch() {
 
   await switchWorkspaceBranch(targetBranch, true);
   return targetBranch;
-}
-
-async function listWorkspaceRepositories() {
-  const workspacesRoot = path.join(sandboxBaseRoot, "workspaces");
-  await fsp.mkdir(workspacesRoot, { recursive: true });
-  const entries = await fsp.readdir(workspacesRoot, { withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => ({
-      code: entry.name,
-      root: path.join(workspacesRoot, entry.name)
-    }));
-}
-
-async function pruneOldWorkspaceBackups(backupDir) {
-  const retentionMs = workspaceBackupRetentionDays * 24 * 60 * 60 * 1000;
-  const cutoff = Date.now() - retentionMs;
-  const entries = await fsp.readdir(backupDir, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".bundle")) {
-      continue;
-    }
-    const fullPath = path.join(backupDir, entry.name);
-    const stat = await fsp.stat(fullPath).catch(() => null);
-    if (!stat) {
-      continue;
-    }
-    if (stat.mtimeMs < cutoff) {
-      await fsp.rm(fullPath, { force: true }).catch(() => {});
-    }
-  }
-}
-
-async function backupWorkspaceRepository(code, repoRoot) {
-  const gitDir = path.join(repoRoot, ".git");
-  if (!fs.existsSync(gitDir)) {
-    return { code, skipped: true, reason: "no-git" };
-  }
-
-  const backupDir = path.join(workspaceBackupRoot, code);
-  await fsp.mkdir(backupDir, { recursive: true });
-  const bundlePath = path.join(backupDir, `${utcDateStamp()}.bundle`);
-  const result = await runGitInRepo(repoRoot, ["bundle", "create", bundlePath, "--all"], true);
-  if (result.code && result.code !== 0) {
-    return {
-      code,
-      skipped: true,
-      reason: "bundle-failed",
-      stderr: String(result.stderr || "").slice(0, 240)
-    };
-  }
-
-  await pruneOldWorkspaceBackups(backupDir);
-  return { code, ok: true, bundlePath };
-}
-
-async function runNightlyWorkspaceBackups() {
-  const repos = await listWorkspaceRepositories();
-  const summary = [];
-  for (const repo of repos) {
-    const item = await backupWorkspaceRepository(repo.code, repo.root);
-    summary.push(item);
-  }
-  return summary;
-}
-
-function msUntilNextUtcHour(hour) {
-  const now = new Date();
-  const next = new Date(now);
-  next.setUTCHours(hour, 0, 0, 0);
-  if (next <= now) {
-    next.setUTCDate(next.getUTCDate() + 1);
-  }
-  return Math.max(1000, next.getTime() - now.getTime());
-}
-
-function scheduleNightlyWorkspaceBackups() {
-  if (!enableNightlyWorkspaceBackup) {
-    return;
-  }
-
-  const runAndReschedule = async () => {
-    try {
-      const results = await runNightlyWorkspaceBackups();
-      const okCount = results.filter((item) => item.ok).length;
-      const skippedCount = results.length - okCount;
-      console.log(`Nightly workspace backup completed: ok=${okCount}, skipped=${skippedCount}`);
-    } catch (error) {
-      console.error("Nightly workspace backup failed:", String(error?.message || error));
-    } finally {
-      workspaceBackupTimer = setTimeout(runAndReschedule, 24 * 60 * 60 * 1000);
-    }
-  };
-
-  const initialDelay = msUntilNextUtcHour(workspaceBackupUtcHour);
-  workspaceBackupTimer = setTimeout(runAndReschedule, initialDelay);
-  console.log(`Nightly workspace backup scheduled for UTC hour ${workspaceBackupUtcHour}.`);
 }
 
 async function ensureSandboxReady() {
@@ -4242,6 +4127,15 @@ async function copySandboxPath(fromPath, toPath) {
   return { ok: true, fromPath: fromRel, toPath: toRel, type: sourceStat.isDirectory() ? "directory" : "file" };
 }
 
+const workspaceZipGitExclusions = [
+  ".[gG][iI][tT]", ".[gG][iI][tT]/*", "*/.[gG][iI][tT]", "*/.[gG][iI][tT]/*"
+];
+
+async function writeWorkspaceZip(archive, cwd, target, timeout, otherExclusions = []) {
+  const args = ["-r", "-q", "-y", archive, target, "-x", ...workspaceZipGitExclusions, ...otherExclusions];
+  await execFileAsync("zip", args, { cwd, timeout });
+}
+
 async function zipSandboxPath(sourcePath, archivePath) {
   const { absolute: sourceAbs, rel: sourceRel } = resolveSandboxPath(sourcePath || "");
   const sourceStat = await fsp.stat(sourceAbs);
@@ -4251,10 +4145,33 @@ async function zipSandboxPath(sourcePath, archivePath) {
 
   const cwd = sourceStat.isDirectory() ? sourceAbs : path.dirname(sourceAbs);
   const includeTarget = sourceStat.isDirectory() ? "." : path.basename(sourceAbs);
+  const previousArchive = path.relative(cwd, archiveAbs).split(path.sep).join("/");
+  const archiveExclusions = previousArchive && previousArchive !== ".." &&
+    !previousArchive.startsWith("../") && !path.isAbsolute(previousArchive)
+    ? [previousArchive.replace(/[?*\[]/g, (char) => `[${char}]`)]
+    : [];
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-workspace-export-"));
+  const tempArchive = path.join(tempDir, "export.zip");
   try {
-    await execFileAsync("zip", ["-r", "-q", "-y", archiveAbs, includeTarget], { cwd, timeout: 120000 });
-  } catch (error) {
-    throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
+    try {
+      // Start fresh so entries from an earlier export cannot survive zip's update mode.
+      await writeWorkspaceZip(tempArchive, cwd, includeTarget, 120000, archiveExclusions);
+    } catch (error) {
+      throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
+    }
+    await fsp.rename(tempArchive, archiveAbs).catch(async (error) => {
+      if (error.code !== "EXDEV") throw error;
+      const stagingDir = await fsp.mkdtemp(path.join(path.dirname(archiveAbs), ".raa-workspace-export-"));
+      try {
+        const stagedArchive = path.join(stagingDir, "export.zip");
+        await fsp.copyFile(tempArchive, stagedArchive);
+        await fsp.rename(stagedArchive, archiveAbs);
+      } finally {
+        await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+  } finally {
+    await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 
   await commitSandboxSnapshot(`zip ${sourceRel || "."} -> ${archiveRel}`);
@@ -4273,7 +4190,7 @@ async function createDirectoryDownloadZip(sourceAbs, sourceRel) {
   const cwd = sourceRel ? path.dirname(sourceAbs) : sourceAbs;
   const includeTarget = sourceRel ? path.basename(sourceAbs) : ".";
   try {
-    await execFileAsync("zip", ["-r", "-q", "-y", zipPath, includeTarget], { cwd, timeout: 300000 });
+    await writeWorkspaceZip(zipPath, cwd, includeTarget, 300000);
     return { zipPath, zipName, tempDir };
   } catch (error) {
     await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -5562,7 +5479,7 @@ async function collectWorkspaceBundleFiles(paths = []) {
     if (!stat.isDirectory()) return;
     const entries = await fsp.readdir(absolute, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name === ".git" || entry.name === ".audit-log.jsonl") continue;
+      if (entry.name.toLowerCase() === ".git" || entry.name === ".audit-log.jsonl") continue;
       await visit(path.join(rel, entry.name));
       if (files.length >= WORKSPACE_BUNDLE_MAX_FILES) return;
     }
@@ -11003,9 +10920,10 @@ app.get("/api/tools", (req, res) => {
       lastKnownBranch: workspaceBranchState.get(context.code) || null
     },
     workspaceBackups: {
-      enabled: enableNightlyWorkspaceBackup,
-      utcHour: workspaceBackupUtcHour,
-      retentionDays: workspaceBackupRetentionDays
+      enabled: nightlyBackupConfig.enabled,
+      utcHour: nightlyBackupConfig.utcHour,
+      pruneOld: nightlyBackupConfig.pruneOld,
+      retentionDays: nightlyBackupConfig.retentionDays
     },
     retention: {
       auditDays: auditRetentionDays,
@@ -11071,7 +10989,7 @@ app.get("/api/tools", (req, res) => {
       "Each workspace also has a bare git remote at WORKSPACE_GIT_REMOTE_ROOT/<workspace>.git for fast external push/pull workflows.",
       "Optional per-workspace upload bypass codes can remove FILE_API_UPLOAD_MAX_BYTES when sent as X-Upload-Bypass-Code.",
       "Optional per-workspace agent step codes override the global high-step unlock only for their workspace.",
-      "Nightly workspace backups create git bundle archives and prune backups older than retention policy.",
+      "Nightly workspace backups can be enabled to create size-limited Git bundles from local branches.",
       "Terminal tool runs with an isolated per-workspace HOME/cache/env and host runtime cannot execute host-admin commands like sudo/apt.",
       "When TERMINAL_RUNTIME=docker, run_terminal command strings execute through sh -lc inside the container, so normal shell syntax like &&, ||, pipes, redirects, multiline backslashes, and flags works.",
       "Docker runtime commands may inspect normal container tool paths like /usr/bin and can use apt-get/dpkg inside the container.",
@@ -12495,7 +12413,7 @@ await loadAdminSecuritySettings();
 await loadChatJobState();
 await loadAgentRecipeSchedules();
 startGitRecipeTriggerPolling();
-scheduleNightlyWorkspaceBackups();
+createNightlyWorkspaceBackup(nightlyBackupConfig).schedule();
 queueMicrotask(dispatchChatJobs);
 
 app.listen(port, host, () => {

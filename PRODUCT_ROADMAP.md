@@ -217,6 +217,30 @@ core service until their runtime and security boundaries are understood.
 - **ICM Architect** — optional Agent Skill for turning a project into an interpretable
   folder-based context/workflow structure. Best fit: Design Lab and Mission Control
   workspace scaffolding, with approval before restructuring existing files.
+- **AppFlowy** — local-first notes, wiki, database, and project workspace candidate for
+  a future knowledge/productivity suite. Treat the AGPL codebase and any hosted/open-
+  core boundaries separately; prefer links or an import/export adapter over embedding
+  it into the core service.
+- **OpenProject** — self-hosted project and portfolio management candidate for a
+  future Forge/operations suite. Prefer a separately deployed GPL service with OIDC,
+  scoped API access, and one-way Mission Control links rather than duplicating its
+  project database inside RAA.
+- **Cal.diy** — MIT-licensed self-hosted scheduling and booking candidate. Best fit:
+  optional appointment pages and calendar handoffs for invited users; keep calendar
+  provider credentials, webhooks, timezone handling, and public booking links outside
+  the core workspace authorization boundary.
+- **OpenWhispr** — local-first voice dictation and meeting-transcription candidate for
+  Chat, Notes, and offline capture. Prefer on-device transcription or BYOK providers,
+  with explicit microphone/recording consent, retention controls, speaker/privacy
+  notices, and no default upload of audio.
+- **Cap** — optional self-hosted screen-recording and share/evidence workflow for
+  support, UI review, and Mission Control handoffs. Keep recordings workspace-scoped,
+  expiring, access-controlled, and clearly separated from public shares; review its
+  AGPL/MIT component split before redistribution.
+- **Chatwoot** — optional self-hosted support inbox for a future SaaS/support layer.
+  Integrate through links, webhooks, or a bounded connector rather than folding
+  customer conversations into core chat; review its current community/commercial
+  feature boundary, tenant isolation, retention, and OIDC support first.
 - **Open Knowledge Format / OKF Memory** — portable Markdown/YAML knowledge bundles
   with provenance and freshness metadata. Best fit: workspace context export, durable
   memory import/export, Code Map context, and reviewable evidence bundles rather than
@@ -237,9 +261,27 @@ core service until their runtime and security boundaries are understood.
 - **Proxmox VE Community Helper Scripts** — forge-foundation reference for provisioning
   repeatable VMs/containers. Use as infrastructure documentation and operator tooling,
   never as agent-executable workspace code or an automatic production deploy path.
+- **Sidero Metal** — bare-metal Talos/Kubernetes provisioning and Cluster API reference
+  for a future Forge Foundation or physical-server fleet layer. Keep this as an
+  infrastructure design/reference item, not an agent-executable deployment path:
+  provisioning needs explicit operator approval, isolated credentials, inventory and
+  network boundaries, rollback, and per-cluster audit records. The upstream project
+  is MPL-2.0 and is no longer actively developed; evaluate the maintained Sidero
+  Omni/Bare-Metal Infrastructure Provider direction before selecting it for a new
+  deployment.
 - **OpenSEO** — optional SEO research provider/MCP integration for site projects. It
   should use a separately scoped DataForSEO credential, bounded spend/requests, and
   explicit user approval before rank, backlink, or competitor collection.
+- **f*ck_data_brokers / Agent Garrett** — Red-level, strictly allow-listed privacy
+  service for preparing, sending, tracking, and periodically following up on
+  data-broker opt-out and deletion requests. Follow the Daybreak-style restricted-user
+  model: no public SaaS exposure by default, explicit account/workspace grants, and
+  per-request consent before sending. Best fit: a local-first Privacy Lab workflow
+  with jurisdiction selection, broker/request status, evidence, reminders, and
+  regulator escalation guidance. Keep personal details encrypted and workspace-scoped;
+  never submit identity documents or silently click broker links/CAPTCHAs. Hosted
+  automation remains a separate opt-in with privacy, retention, email-credential,
+  legal, and abuse review.
 - **RinDig repository collection** — review additional repositories selectively; add
   only projects with a clear local skill, provider, or infrastructure boundary rather
   than importing the whole account as a dependency set.
@@ -274,6 +316,31 @@ Additional GitHub candidates identified during the next integration pass:
   approvals, and workflow history, but should not replace RAA's bounded queue until a
   physical server and a migration/ownership plan exist. Ledgence explicitly treats
   workers as operator-trusted rather than hostile-code sandboxes.
+
+### Authorized Security Research Tiers
+
+The following AI security-research projects may be useful, but they are not general
+agent providers. Any future integration must be opt-in, strictly allow-listed, limited
+to owned or explicitly authorized targets, isolated from production credentials, and
+reviewed by a human before execution. The tier describes the required operating
+boundary, not a claim that the upstream project is safe to run unattended.
+
+- **Red tier — supervised authorized testing:** PentestGPT, Shannon white-box,
+  PentestAgent, AutoPent/AutoPT, Cyber-AutoAgent, and MAPTA. These are best treated as
+  scoped web/API assessment assistants with target manifests, time and network limits,
+  evidence capture, and approval before exploit or state-changing steps.
+- **Advanced Cyber tier — isolated research/CTF lab only:** Decepticon, Strix,
+  Red-MIRROR, and any XBOW-compatible benchmark harness. Keep these on disposable
+  lab networks or benchmark fixtures with synthetic secrets; no production or
+  third-party target access, no unrestricted shell, and no automatic persistence.
+- **Blue tier — defensive review mode:** expose only read-only source, configuration,
+  log, evidence, and remediation workflows from these projects. Blue mode may explain,
+  reproduce safely in a fixture, and generate patches or detections, but must not
+  launch active scans or exploitation.
+
+The benchmark comparisons circulating with these projects mix black-box and white-box
+settings and are not directly comparable. Use reproducible local fixtures, signed
+artifacts, and evidence-backed pass/fail criteria instead of leaderboard scores.
 
 ## Related Platform Work
 
