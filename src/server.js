@@ -20,7 +20,17 @@ import { pipeline } from "stream/promises";
 import { resolveProviderMessageContext } from "./chat-context.js";
 import { buildBoundedAgentConversation, serializeBoundedToolOutput } from "./compatible-agent-context.js";
 import { createNightlyWorkspaceBackup, readNightlyBackupConfig } from "./nightly-workspace-backup.js";
-import { assertGitBranchName, assertGitRemoteName, decodeCookieValue, listProjectTestFiles } from "./input-guards.js";
+import {
+  assertGitBranchName,
+  assertGitRemoteName,
+  assertGitRevision,
+  assertSafeArchiveEntryNames,
+  decodeCookieValue,
+  listProjectTestFiles,
+  listUnpackedFiles,
+  userContentHeaders,
+  zipinfoLineIsSymbolicLink
+} from "./input-guards.js";
 import {
   agentToolPolicySummary,
   filterAgentToolDefinitions,
@@ -1278,8 +1288,8 @@ function resolveSandboxPath(inputPath = "") {
 // to the deepest existing component and verify its real path remains below the
 // workspace root. This is synchronous because every file API funnels through
 // resolveSandboxPath, including paths used before an async filesystem call.
-function assertSandboxPathContainedSync(absolute) {
-  const sandboxRoot = path.resolve(getSandboxRoot());
+function assertSandboxPathContainedSync(absolute, root = getSandboxRoot()) {
+  const sandboxRoot = path.resolve(root);
   let rootReal;
   try {
     rootReal = fs.realpathSync.native(sandboxRoot);
@@ -1525,7 +1535,26 @@ function resolveSharedSourcePath(share) {
   const workspaceRoot = workspaceContextForCode(share.workspaceCode).sandboxRoot;
   const absolute = path.resolve(workspaceRoot, normalizeSandboxRelativePath(share.relativePath));
   if (absolute !== workspaceRoot && !absolute.startsWith(`${workspaceRoot}${path.sep}`)) throw new Error("invalid shared path");
+  // The file may have been replaced since the share was created, so the same
+  // containment check that file APIs use is repeated on every access.
+  assertSandboxPathContainedSync(absolute, workspaceRoot);
   return absolute;
+}
+
+async function openRegularFileNoFollow(absolute) {
+  const handle = await fsp.open(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error("not a regular file");
+    return { handle, stat };
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
+  }
+}
+
+function setUserContentHeaders(res, mimeType) {
+  for (const [name, value] of Object.entries(userContentHeaders(mimeType))) res.setHeader(name, value);
 }
 
 async function findActiveFileShare(token) {
@@ -1600,9 +1629,8 @@ async function streamFileShare(req, res, share) {
     safeName = preview.rel;
     mimeType = "video/mp4";
   }
-  res.setHeader("Content-Type", mimeType);
+  setUserContentHeaders(res, mimeType);
   res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
-  res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "private, max-age=300");
 
   if (share.encrypted) {
@@ -1614,33 +1642,39 @@ async function streamFileShare(req, res, share) {
     return;
   }
 
-  res.setHeader("Accept-Ranges", "bytes");
-  const range = String(req.headers.range || "");
-  const match = range.match(/^bytes=(\d*)-(\d*)$/);
-  if (range && !match) {
-    res.setHeader("Content-Range", `bytes */${stat.size}`);
-    res.status(416).end();
-    return;
-  }
-  let start = 0;
-  let end = stat.size - 1;
-  if (match) {
-    if (!match[1] && match[2]) {
-      start = Math.max(0, stat.size - Number(match[2]));
-    } else {
-      start = Number(match[1] || 0);
-      end = match[2] ? Number(match[2]) : end;
-    }
-    if (start > end || start >= stat.size || end >= stat.size) {
+  const opened = await openRegularFileNoFollow(absolute);
+  stat = opened.stat;
+  try {
+    res.setHeader("Accept-Ranges", "bytes");
+    const range = String(req.headers.range || "");
+    const match = range.match(/^bytes=(\d*)-(\d*)$/);
+    if (range && !match) {
       res.setHeader("Content-Range", `bytes */${stat.size}`);
       res.status(416).end();
       return;
     }
-    res.status(206);
-    res.setHeader("Content-Range", `bytes ${start}-${end}/${stat.size}`);
+    let start = 0;
+    let end = stat.size - 1;
+    if (match) {
+      if (!match[1] && match[2]) {
+        start = Math.max(0, stat.size - Number(match[2]));
+      } else {
+        start = Number(match[1] || 0);
+        end = match[2] ? Number(match[2]) : end;
+      }
+      if (start > end || start >= stat.size || end >= stat.size) {
+        res.setHeader("Content-Range", `bytes */${stat.size}`);
+        res.status(416).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${stat.size}`);
+    }
+    res.setHeader("Content-Length", String(end - start + 1));
+    await pipeline(opened.handle.createReadStream({ start, end, autoClose: false }), res);
+  } finally {
+    await opened.handle.close().catch(() => {});
   }
-  res.setHeader("Content-Length", String(end - start + 1));
-  await pipeline(fs.createReadStream(absolute, { start, end }), res);
 }
 
 function enqueueWorkspaceGitOperation(operation) {
@@ -4203,12 +4237,36 @@ async function unzipSandboxArchive(archivePath, targetPath) {
   const { absolute: archiveAbs, rel: archiveRel } = resolveSandboxPath(archivePath || "");
   const defaultTarget = path.basename(archiveRel, ".zip");
   const { absolute: targetAbs, rel: targetRel } = resolveSandboxPath(targetPath || defaultTarget);
-  await fsp.mkdir(targetAbs, { recursive: true });
 
+  // The archive is unpacked into an empty staging folder first. Only regular
+  // files are then copied into the workspace, each through the same path
+  // checks as any other file write.
+  const stagingDir = await fsp.mkdtemp(path.join(os.tmpdir(), "remote-ai-unzip-"));
   try {
-    await execFileAsync("unzip", ["-o", archiveAbs, "-d", targetAbs], { cwd: getSandboxRoot(), timeout: 120000 });
-  } catch (error) {
-    throw new Error(`unzip command failed. Ensure 'unzip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
+    const runUnzip = async (args, timeout) => {
+      try {
+        return await execFileAsync("unzip", args, { cwd: stagingDir, timeout, maxBuffer: 32 * 1024 * 1024 });
+      } catch (error) {
+        throw new Error(`unzip command failed. Ensure 'unzip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
+      }
+    };
+    const names = String((await runUnzip(["-Z1", archiveAbs], 60000)).stdout || "").split(/\r?\n/).filter(Boolean);
+    assertSafeArchiveEntryNames(names);
+    const details = String((await runUnzip(["-Z", "-s", archiveAbs], 60000)).stdout || "").split(/\r?\n/);
+    if (details.some(zipinfoLineIsSymbolicLink)) throw new Error("archive contains a symbolic link");
+    await runUnzip(["-o", "-q", archiveAbs, "-d", stagingDir], 120000);
+
+    const files = await listUnpackedFiles(stagingDir);
+    const joinTarget = (rel) => (targetRel ? `${targetRel}/${rel}` : rel);
+    for (const rel of files) resolveSandboxPath(joinTarget(rel));
+    await fsp.mkdir(targetAbs, { recursive: true });
+    for (const rel of files) {
+      const { absolute } = resolveSandboxPath(joinTarget(rel));
+      await fsp.mkdir(path.dirname(absolute), { recursive: true });
+      await fsp.copyFile(path.join(stagingDir, rel), resolveSandboxPath(joinTarget(rel)).absolute);
+    }
+  } finally {
+    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
   }
 
   await commitSandboxSnapshot(`unzip ${archiveRel} -> ${targetRel}`);
@@ -4949,7 +5007,7 @@ async function runBuildTool(params = {}) {
 
 function normalizeGitRefName(value, label = "ref") {
   const ref = String(value || "").trim();
-  if (!ref || !/^[A-Za-z0-9._/@-]{1,200}$/.test(ref) || ref.includes("..") || ref.endsWith(".lock")) {
+  if (!ref || !/^[A-Za-z0-9][A-Za-z0-9._/@-]{0,199}$/.test(ref) || ref.includes("..") || ref.endsWith(".lock")) {
     throw new Error(`${label} is invalid`);
   }
   return ref;
@@ -4969,7 +5027,7 @@ async function runGitOperation(action, params) {
     }
     case "diff": {
       const target = String(params?.path || "").trim();
-      const args = ["diff"];
+      const args = ["diff", "--no-ext-diff"];
       if (target) {
         const { rel } = resolveSandboxPath(target);
         args.push("--", rel);
@@ -4980,7 +5038,7 @@ async function runGitOperation(action, params) {
     case "add": {
       const files = Array.isArray(params?.paths) ? params.paths : [params?.path || "."];
       const safeFiles = files.map((item) => resolveSandboxPath(String(item || ".")).rel || ".");
-      await runGit(["add", ...safeFiles]);
+      await runGit(["add", "--", ...safeFiles]);
       return { ok: true, action: op, paths: safeFiles };
     }
     case "commit": {
@@ -5108,20 +5166,20 @@ async function createManualSnapshot(message) {
 }
 
 async function restoreSnapshot(ref) {
-  const target = String(ref || "").trim() || "HEAD~1";
-  await runGit(["reset", "--hard", target]);
+  const target = assertGitRevision(String(ref || "").trim() || "HEAD~1");
+  await runGit(["reset", "--hard", target, "--"]);
   await runGit(["clean", "-fd"]);
   await commitSandboxSnapshot(`revert baseline ${target}`);
   return { ok: true, ref: target };
 }
 
 async function getGitDiffBetweenRefs(leftRef, rightRef, targetPath) {
-  const left = String(leftRef || "HEAD~1").trim() || "HEAD~1";
-  const right = String(rightRef || "HEAD").trim() || "HEAD";
-  const args = ["diff", "--no-color", left, right];
+  const left = assertGitRevision(String(leftRef || "HEAD~1").trim() || "HEAD~1", "left");
+  const right = assertGitRevision(String(rightRef || "HEAD").trim() || "HEAD", "right");
+  const args = ["diff", "--no-color", "--no-ext-diff", left, right, "--"];
   if (targetPath && String(targetPath).trim()) {
     const { rel } = resolveSandboxPath(String(targetPath));
-    args.push("--", rel);
+    args.push(rel);
   }
   const result = await runGit(args, true);
   return {
@@ -5157,10 +5215,10 @@ async function getPathDiffNoIndex(leftPath, rightPath) {
 }
 
 async function mergePathFromSnapshot(ref, targetPath) {
-  const sourceRef = String(ref || "").trim();
-  if (!sourceRef) {
+  if (!String(ref || "").trim()) {
     throw new Error("ref is required");
   }
+  const sourceRef = assertGitRevision(ref);
   const { rel } = resolveSandboxPath(targetPath || "");
   if (!rel) {
     throw new Error("path is required");
@@ -11558,7 +11616,7 @@ app.get("/api/files/video-preview", async (req, res) => {
       res.setHeader("Retry-After", "2");
       return res.status(202).end();
     }
-    res.setHeader("Content-Type", preview.transcoded ? "video/mp4" : fileShareMimeType(preview.rel));
+    setUserContentHeaders(res, preview.transcoded ? "video/mp4" : fileShareMimeType(preview.rel));
     res.setHeader("Content-Disposition", `inline; filename="${path.basename(preview.rel).replaceAll('"', '')}"`);
     return res.sendFile(preview.absolute);
   } catch (error) {
@@ -11576,7 +11634,7 @@ app.get("/api/files/media-preview", async (req, res) => {
         })();
     const stat = await fsp.stat(preview.absolute);
     if (!stat.isFile()) return res.status(400).json({ error: "media preview path must be a file" });
-    res.setHeader("Content-Type", preview.converted ? "image/png" : fileShareMimeType(preview.rel));
+    setUserContentHeaders(res, preview.converted ? "image/png" : fileShareMimeType(preview.rel));
     res.setHeader("Content-Disposition", `inline; filename="${path.basename(preview.rel).replaceAll('"', '')}"`);
     return res.sendFile(preview.absolute);
   } catch (error) {
@@ -12035,8 +12093,8 @@ app.post("/api/files/git/conflict", async (req, res) => {
 
 app.post("/api/files/git/revert", async (req, res) => {
   try {
-    const ref = String(req.body?.ref || "").trim() || "HEAD~1";
-    await runGit(["reset", "--hard", ref]);
+    const ref = assertGitRevision(String(req.body?.ref || "").trim() || "HEAD~1");
+    await runGit(["reset", "--hard", ref, "--"]);
     await runGit(["clean", "-fd"]);
     await commitSandboxSnapshot(`revert baseline ${ref}`);
     await appendAuditLog(req, "git-revert", { ref });

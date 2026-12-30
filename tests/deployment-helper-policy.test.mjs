@@ -52,3 +52,18 @@ test("rollback accepts no caller-selected release", () => {
   assert.equal(staticActivationPaths(request, { deployRoot: "/deploy" }).release, null);
 });
 
+test("accepts only plain DNS hostnames and simple health paths", () => {
+  const options = { allowedSuffixes: ["tg11.org"] };
+  const withManifest = (manifest) => ({ ...input, manifest: { ...input.manifest, ...manifest } });
+  for (const hostname of ["a\n    Extra directive\n.tg11.org", "a b.tg11.org", "a/b.tg11.org", "-a.tg11.org", "a..tg11.org", "a_b.tg11.org", `${"a".repeat(64)}.tg11.org`]) {
+    assert.throws(() => normalizeStaticActivationRequest(withManifest({ hostname }), options), /hostname is invalid/, JSON.stringify(hostname));
+    assert.throws(() => normalizeStaticRollbackRequest({ ...withManifest({ hostname }), action: "rollback-static" }, options), /hostname is invalid/);
+  }
+  assert.equal(normalizeStaticActivationRequest(withManifest({ hostname: "My-App.Sub.TG11.org" }), options).manifest.hostname, "my-app.sub.tg11.org");
+  for (const healthPath of ["/a\"b", "/a%0ab", "/a;b", "/../x", "/a/../b", "/a b", "//x", "x"]) {
+    assert.throws(() => normalizeStaticActivationRequest(withManifest({ healthPath }), options), /healthPath is invalid/, healthPath);
+  }
+  for (const healthPath of ["/", "/healthz", "/status/health.json", "/a_b-c~d"]) {
+    assert.equal(normalizeStaticActivationRequest(withManifest({ healthPath }), options).manifest.healthPath, healthPath);
+  }
+});
