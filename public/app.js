@@ -2,7 +2,7 @@ import katex from "/vendor/katex/katex.mjs";
 import {
   applyContextImport,
   buildContextBundle,
-  CONTEXT_FILE_MAX_BYTES,
+  canExportContext,
   planContextImport,
   readContextFiles
 } from "./context-bundle.js";
@@ -2620,7 +2620,7 @@ function contextScopeLabel(scope) {
 function exportContextEntries() {
   const scope = getContextScope();
   const all = getContextEntriesForScope(scope);
-  const entries = all.filter((entry) => entry.content.trim() && new Blob([entry.content]).size < CONTEXT_FILE_MAX_BYTES - 2_000);
+  const entries = all.filter(canExportContext);
   if (!entries.length) {
     setContextStatus(`No context to export for ${contextScopeLabel(scope)}.`);
     return;

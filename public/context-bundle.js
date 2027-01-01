@@ -184,6 +184,18 @@ export function parseContextNote(path, text, now = Date.now()) {
   };
 }
 
+function noteText(entry) {
+  const front = ["type: Context Note", `title: ${JSON.stringify(entry.label)}`];
+  if (!entry.enabled) front.push("x-raia-enabled: false");
+  if (entry.disabledLines?.length) front.push(`x-raia-disabled-lines: [${entry.disabledLines.join(", ")}]`);
+  return `---\n${front.join("\n")}\n---\n\n${entry.content}\n`;
+}
+
+// True when the note can be imported again: it has text and fits the size limit as a whole file.
+export function canExportContext(entry) {
+  return Boolean(entry.content.trim()) && encoder.encode(noteText(entry)).length <= CONTEXT_FILE_MAX_BYTES;
+}
+
 export function buildContextBundle(entries, scopeLabel, date = new Date()) {
   const used = new Set(["index", "log"]);
   const notes = entries.map((entry) => {
@@ -191,10 +203,7 @@ export function buildContextBundle(entries, scopeLabel, date = new Date()) {
     let name = base;
     for (let suffix = 2; used.has(name); suffix += 1) name = `${base}-${suffix}`;
     used.add(name);
-    const front = ["type: Context Note", `title: ${JSON.stringify(entry.label)}`];
-    if (!entry.enabled) front.push("x-raia-enabled: false");
-    if (entry.disabledLines?.length) front.push(`x-raia-disabled-lines: [${entry.disabledLines.join(", ")}]`);
-    return { path: `${name}.md`, label: entry.label, text: `---\n${front.join("\n")}\n---\n\n${entry.content}\n` };
+    return { path: `${name}.md`, label: entry.label, text: noteText(entry) };
   });
   const list = notes.map((note) => `* [${note.label.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&")}](${encodeURI(note.path)})`);
   const index = [

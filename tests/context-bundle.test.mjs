@@ -4,6 +4,7 @@ import { deflateRawSync } from "node:zlib";
 import {
   applyContextImport,
   buildContextBundle,
+  canExportContext,
   parseContextNote,
   planContextImport,
   readContextFiles,
@@ -29,6 +30,13 @@ test("exported context comes back exactly the same", async () => {
   const files = (await readZip(zip)).files;
   assert.match(files[0].text, /^---\nokf_version: "0\.3"\n/);
   assert.equal(new Set(files.map((file) => file.path)).size, files.length);
+});
+
+test("only exports notes that can be imported again", async () => {
+  const content = "abcdefgh\n".repeat(20_000);
+  assert.equal(canExportContext(entry("Long", content)), true);
+  assert.equal(canExportContext(entry("Long", content, { disabledLines: Array.from({ length: 5_000 }, (_, line) => line) })), false);
+  assert.equal(canExportContext(entry("Blank", " \n")), false);
 });
 
 test("reads notes written by other tools", () => {
