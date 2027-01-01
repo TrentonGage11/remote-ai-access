@@ -138,9 +138,12 @@ import {
   MISSION_AGENT_STATUSES,
   addMissionNote,
   applyMissionRun,
+  buildMissionRunMessage,
+  splitMissionRunMessage,
   describeMissionAgent,
   describeMissionTask,
   lostMissionRun,
+  missionRunBlock,
   snapshotMissionRun,
   staleMissionRuns,
   summarizeMissionTask,
@@ -2891,7 +2894,7 @@ function resolveScheduledProviderModel(providerValue, modelValue) {
     return { provider, model: resolveCopilotModel(modelValue) };
   }
   if (provider === "openai" && openaiApiKey) return { provider, model: resolveModel(modelValue) };
-  throw new Error(`Provider '${provider}' is not configured for scheduled agents`);
+  throw new Error(`Provider '${provider}' is not configured for agent runs`);
 }
 
 async function finishScheduledAgentRecipeJob(job) {
@@ -10402,7 +10405,7 @@ app.post("/api/mission-control/tasks", async (req, res) => {
 function missionTaskResponse(req, task) {
   const workspaceCode = getWorkspaceContext().code;
   const children = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
-  return publicMissionControlItem(describeMissionTask(task, children));
+  return publicMissionControlItem(describeMissionTask(task, children, (id) => chatJobStore.get(id)));
 }
 
 app.get("/api/mission-control/tasks/:taskId", async (req, res) => {
@@ -10415,6 +10418,40 @@ app.get("/api/mission-control/tasks/:taskId", async (req, res) => {
     return res.json({ ok: true, task: missionTaskResponse(req, task) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to read task") });
+  }
+});
+
+// Starts an agent run without a chat. The check and the start share one place in
+// the write queue, so two quick clicks cannot start two runs.
+app.post("/api/mission-control/tasks/:taskId/runs", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const toolProfile = String(req.body?.toolProfile || "standard").trim().toLowerCase();
+    if (!["read-only", "standard", "full"].includes(toolProfile)) return res.status(400).json({ error: "toolProfile must be read-only, standard, or full" });
+    const { provider, model } = resolveScheduledProviderModel(req.body?.provider, req.body?.model);
+    if (compatibleProviderConfigs[provider] && !supportsCompatibleAgentModel(provider, model)) {
+      return res.status(400).json({ error: `${model} cannot run agents. Choose another model.` });
+    }
+    const outcome = await mutateMissionControlDb((db) => {
+      const task = db.tasks.find((item) => item.id === String(req.params.taskId || "") && missionControlVisible(req, item, workspaceCode));
+      if (!task) return { status: 404, error: "task not found" };
+      const agent = task.agentId ? db.agents.find((item) => item.id === task.agentId && item.workspaceCode === workspaceCode) : null;
+      const block = missionRunBlock(task, agent);
+      if (block) return { status: 409, error: block };
+      const messages = splitMissionRunMessage(buildMissionRunMessage(task, agent, req.body?.instructions), chatMessageMaxChars);
+      const runReq = Object.create(req);
+      runReq.body = { provider, model, agentMode: true, toolProfile, autoCompact: true, messages };
+      const job = enqueueChatJob(runReq);
+      job.missionTaskId = task.id;
+      applyMissionRun(db, task.id, workspaceCode, missionRunSnapshot(job));
+      return { task, job };
+    });
+    if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+    await saveChatJobState();
+    await appendAuditLog(req, "mission-control-run-start", { id: outcome.task.id, jobId: outcome.job.id, provider, model, toolProfile });
+    return res.status(202).json({ ok: true, jobId: outcome.job.id, task: missionTaskResponse(req, outcome.task) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to start the run") });
   }
 });
 

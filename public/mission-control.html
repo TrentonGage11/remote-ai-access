@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
   <title>Mission Control | Remote AI Access</title>
-  <link rel="stylesheet" href="styles.css?v=20261230a" />
+  <link rel="stylesheet" href="styles.css?v=20270101a" />
 </head>
 <body>
   <main class="docs-shell mission-shell">
@@ -33,10 +33,16 @@
     <div class="panel-heading"><div><p class="eyebrow">Task thread</p><h2 id="threadTitle"></h2><p id="threadMeta" class="mission-entry-meta"></p></div><button class="btn btn-soft" type="button" data-close-dialog="threadDialog">Close</button></div>
     <details><summary>Task prompt</summary><p id="threadPrompt" class="mission-entry-text"></p></details>
     <div class="mission-thread-controls"><label>Assigned agent<select id="threadAgent"></select></label><a id="threadChat" class="btn" href="index.html">Open chat</a></div>
+    <section id="answerBox" class="mission-entry mission-entry-blocker" hidden><strong>The agent is waiting for your answer</strong><p id="answerQuestion" class="mission-entry-text"></p><p id="answerDetails" class="mission-entry-meta mission-entry-text"></p><div id="answerChoices" class="mission-answer"></div><form id="answerForm" class="mission-answer"><input id="answerText" aria-label="Your answer" required maxlength="4000" /><button class="btn">Answer</button></form></section>
+    <details id="runBox" class="mission-run-box"><summary>Start a run</summary><form id="runForm">
+      <p class="mission-entry-meta">The agent gets the task prompt, this task's notes and the last result. It runs in the background, without a chat.</p>
+      <div class="mission-run-fields"><label>Provider<select id="runProvider"></select></label><label>Model<select id="runModel"></select></label><label>Tools<select id="runTools"><option value="read-only">Read only</option><option value="standard">Standard</option><option value="full">Full access</option></select></label></div>
+      <label>Extra instructions (optional)<textarea id="runInstructions" rows="2" maxlength="4000"></textarea></label>
+      <div class="dialog-actions"><span id="runHint" class="mission-entry-meta"></span><button id="runStart" class="btn">Start run</button></div></form></details>
     <form id="threadForm"><label>Add to the thread<textarea id="threadText" rows="2" required maxlength="4000"></textarea></label><div class="dialog-actions"><span id="threadError" class="mission-entry-error" role="alert"></span><button class="btn btn-soft" value="blocker">Mark blocked</button><button class="btn" value="note">Add note</button></div></form>
     <ol id="threadEntries" class="mission-entries"></ol>
   </dialog>
   <dialog id="agentDialog" class="mission-dialog"><form method="dialog" id="agentForm"><h2>Register agent</h2><label>Agent name<input id="agentName" required maxlength="120" /></label><label>Role<select id="agentRole"><option>researcher</option><option>engineer</option><option>reviewer</option><option>manager</option></select></label><label>Description<textarea id="agentDescription" rows="4" maxlength="1000"></textarea></label><div class="dialog-actions"><button class="btn btn-soft" type="button" data-close-dialog="agentDialog">Cancel</button><button class="btn" value="default">Register</button></div></form></dialog>
-  <script src="api-auth.js"></script><script type="module" src="mission-control.js?v=20261230a"></script>
+  <script src="api-auth.js"></script><script type="module" src="mission-control.js?v=20270101a"></script>
 </body>
 </html>
