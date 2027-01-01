@@ -140,7 +140,8 @@ Status: deployed foundation; semantic dependency metadata added in this batch
   **Implemented, not deployed yet (Jan 1, 2027):** JavaScript, TypeScript, Python,
   and Go imports resolve to the real files behind them, including tsconfig aliases,
   Python packages, and Go modules. Each file lists what it uses and what uses it,
-  in File Lab and in the context given to coding subagents. Rust, Java, Ruby, and
+  in File Lab and in the context given to coding subagents. Agents can query the
+  links, the files a change affects, and symbols with the read-only `code_map` tool. Rust, Java, Ruby, and
   PHP imports are still listed without file links.
 - No automatic commit or deployment: **done guardrail**; the existing write and Git approval gates
   remain authoritative.
