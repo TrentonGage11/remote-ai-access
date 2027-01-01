@@ -1,4 +1,11 @@
 import katex from "/vendor/katex/katex.mjs";
+import {
+  applyContextImport,
+  buildContextBundle,
+  canExportContext,
+  planContextImport,
+  readContextFiles
+} from "./context-bundle.js";
 import { disclosureKey, getJobRecoveryMessage, hasRecoveredJob } from "./chat-job-recovery.js";
 import {
   offlineDraftKey,
@@ -46,6 +53,10 @@ const contextStatusEl = document.getElementById("contextStatus");
 const contextManagerSummaryEl = document.getElementById("contextManagerSummary");
 const persistedDisclosureEls = document.querySelectorAll("[data-disclosure-storage-key]");
 const addContextEntryBtnEl = document.getElementById("addContextEntryBtn");
+const exportContextBtnEl = document.getElementById("exportContextBtn");
+const importContextBtnEl = document.getElementById("importContextBtn");
+const importContextInputEl = document.getElementById("importContextInput");
+const contextImportPreviewEl = document.getElementById("contextImportPreview");
 const copyContextPreambleBtnEl = document.getElementById("copyContextPreambleBtn");
 const copyAllAssistantBtnEl = document.getElementById("copyAllAssistantBtn");
 const refreshRenderBtnEl = document.getElementById("refreshRenderBtn");
@@ -219,6 +230,7 @@ let activeWorkspaceCode = "default";
 let currentTraceId = "";
 let failedRetryTarget = { chatId: "", messageId: "" };
 let contextScope = "chat";
+let contextImportChatId = "";
 let lastContextDirectiveCount = 0;
 let operationsHealthState = "not checked";
 let agentQueuePaused = false;
@@ -2427,7 +2439,7 @@ function loadGlobalContextEntries() {
 }
 
 function saveGlobalContextEntries(entries) {
-  storageSet(CONTEXT_GLOBAL_KEY, JSON.stringify(normalizeContextEntries(entries)));
+  return storageSet(CONTEXT_GLOBAL_KEY, JSON.stringify(normalizeContextEntries(entries)));
 }
 
 function getChatContextEntries(chat) {
@@ -2444,12 +2456,26 @@ function getContextEntriesForScope(scope) {
 
 function writeScopedContextEntries(scope, chat, entries) {
   if (scope === "global") {
-    saveGlobalContextEntries(entries);
-    return;
+    return saveGlobalContextEntries(entries);
   }
   const target = chat || getActiveChat();
   target.contextEntries = normalizeContextEntries(entries);
-  saveState();
+  return saveState();
+}
+
+// Saves imported entries, or puts everything back when browser storage is full.
+function saveImportedContext(scope, chat, entries) {
+  if (scope === "global") return saveGlobalContextEntries(entries);
+  const previous = chat.contextEntries;
+  const status = statusEl?.textContent;
+  // A failed save clears these copies to make room, which an import must not cost.
+  const copies = [CHAT_BACKUPS_KEY, HISTORY_EXPORT_KEY].map((key) => [key, storageGet(key)]);
+  if (writeScopedContextEntries(scope, chat, entries)) return true;
+  // Saving rebuilds the chat objects, so the one passed in may no longer be in use.
+  for (const item of state.chats) if (item.id === chat.id) item.contextEntries = previous;
+  for (const [key, value] of copies) if (value !== null) storageSet(key, value);
+  if (statusEl) statusEl.textContent = status;
+  return false;
 }
 
 function setContextEntriesForScope(scope, entries) {
@@ -2525,6 +2551,10 @@ function renderContextPanel() {
   }
 
   const scope = getContextScope();
+  if (contextImportChatId && contextImportChatId !== getActiveChat().id) {
+    closeContextImport();
+    setContextStatus("Import cancelled because you switched chats.");
+  }
   if (contextManagerSummaryEl) {
     const chatCount = getChatContextEntries(getActiveChat()).length;
     const globalCount = loadGlobalContextEntries().length;
@@ -2594,6 +2624,137 @@ function renderContextPanel() {
 function setContextStatus(text) {
   if (contextStatusEl) {
     contextStatusEl.textContent = text;
+  }
+}
+
+function contextScopeLabel(scope) {
+  return scope === "global" ? "all chats" : "this chat";
+}
+
+function exportContextEntries() {
+  const scope = getContextScope();
+  const all = getContextEntriesForScope(scope);
+  const entries = all.filter(canExportContext);
+  if (!entries.length) {
+    setContextStatus(`No context to export for ${contextScopeLabel(scope)}.`);
+    return;
+  }
+  const now = new Date();
+  const url = URL.createObjectURL(new Blob([buildContextBundle(entries, contextScopeLabel(scope), now)], { type: "application/zip" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `raia-context-${contextScopeLabel(scope).replace(" ", "-")}-${now.toISOString().slice(0, 10)}.zip`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const leftOut = all.length - entries.length;
+  setContextStatus(`Exported ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.${leftOut ? ` Left out ${leftOut} that ${leftOut === 1 ? "is" : "are"} empty or larger than 200 KB.` : ""} The file is not encrypted.`);
+}
+
+function closeContextImport() {
+  contextImportChatId = "";
+  if (!contextImportPreviewEl) return;
+  contextImportPreviewEl.hidden = true;
+  contextImportPreviewEl.replaceChildren();
+}
+
+function renderContextImport(plan, skipped, scope, chatId) {
+  const labels = { new: "new", update: "replaces your entry", same: "already here" };
+  const intro = document.createElement("p");
+  intro.className = "muted-inline";
+  intro.textContent = `Choose what to add to ${contextScopeLabel(scope)}. Checked notes are sent to the AI as your instructions, so only import notes you trust.`;
+  const list = document.createElement("ul");
+  list.className = "context-list";
+  const boxes = plan.map((item) => {
+    const row = document.createElement("li");
+    row.className = "context-item";
+    const head = document.createElement("label");
+    head.className = "context-item-head";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = item.selected;
+    box.disabled = item.action === "same";
+    const name = document.createElement("strong");
+    name.textContent = item.note.label;
+    const chip = document.createElement("span");
+    chip.className = "context-scope-chip";
+    chip.textContent = [labels[item.action], item.note.enabled ? "" : "switched off", ...item.note.warnings].filter(Boolean).join(" · ");
+    head.append(box, name, chip);
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Show text";
+    const text = document.createElement("pre");
+    text.textContent = item.note.content;
+    details.append(summary, text);
+    row.append(head, details);
+    list.append(row);
+    return box;
+  });
+  const actions = document.createElement("div");
+  actions.className = "top-actions";
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = "btn";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn btn-soft";
+  cancel.textContent = "Cancel";
+  actions.append(confirm, cancel);
+  const refresh = () => {
+    const count = boxes.filter((box) => box.checked).length;
+    confirm.textContent = `Import ${count} ${count === 1 ? "note" : "notes"}`;
+    confirm.disabled = count === 0;
+  };
+  list.addEventListener("change", refresh);
+  refresh();
+  cancel.addEventListener("click", () => { closeContextImport(); setContextStatus("Import cancelled."); });
+  confirm.addEventListener("click", () => {
+    const chat = scope === "chat" ? state.chats.find((item) => item.id === chatId) : null;
+    if (scope === "chat" && !chat) {
+      closeContextImport();
+      setContextStatus("That chat no longer exists. Nothing was imported.");
+      return;
+    }
+    const existing = scope === "global" ? loadGlobalContextEntries() : getChatContextEntries(chat);
+    const result = applyContextImport(existing, plan.filter((_, index) => boxes[index].checked), { maxEntries: CONTEXT_MAX_ENTRIES, createId: uid });
+    if (!saveImportedContext(scope, chat, result.entries)) {
+      setContextStatus("Nothing was imported, because browser storage is full or unavailable. Choose fewer notes or free up space, then try again.");
+      return;
+    }
+    closeContextImport();
+    renderContextPanel();
+    setContextStatus(`Added ${result.added} and replaced ${result.updated} in ${contextScopeLabel(scope)}.${result.leftOut ? ` ${result.leftOut} did not fit: the limit is ${CONTEXT_MAX_ENTRIES} entries.` : ""}`);
+  });
+  contextImportPreviewEl.replaceChildren(intro);
+  if (skipped.length) {
+    const note = document.createElement("p");
+    note.className = "muted-inline";
+    note.textContent = `Left out: ${skipped.slice(0, 5).map((item) => `${item.path} (${item.reason})`).join(", ")}${skipped.length > 5 ? `, and ${skipped.length - 5} more` : ""}.`;
+    contextImportPreviewEl.append(note);
+  }
+  contextImportPreviewEl.append(list, actions);
+  contextImportPreviewEl.hidden = false;
+  contextImportChatId = scope === "chat" ? chatId : "";
+}
+
+async function previewContextImport(files) {
+  const scope = getContextScope();
+  const chatId = getActiveChat().id;
+  closeContextImport();
+  setContextStatus("Reading notes...");
+  try {
+    const { notes, skipped } = await readContextFiles(files);
+    if (getContextScope() !== scope || (scope === "chat" && getActiveChat().id !== chatId)) {
+      setContextStatus("Import cancelled because you switched chats or scope.");
+      return;
+    }
+    if (!notes.length) {
+      setContextStatus(`No notes found.${skipped.length ? ` ${skipped[0].path}: ${skipped[0].reason}.` : ""}`);
+      return;
+    }
+    renderContextImport(planContextImport(getContextEntriesForScope(scope), notes), skipped, scope, chatId);
+    setContextStatus(`Found ${notes.length} ${notes.length === 1 ? "note" : "notes"}. Nothing is imported yet.`);
+  } catch (error) {
+    setContextStatus(`Import failed: ${error.message}`);
   }
 }
 
@@ -4342,6 +4503,7 @@ copyAllAssistantBtnEl.addEventListener("click", async () => {
 if (contextScopeSelectEl) {
   contextScopeSelectEl.addEventListener("change", () => {
     contextScope = contextScopeSelectEl.value === "global" ? "global" : "chat";
+    closeContextImport();
     renderContextPanel();
     setContextStatus(contextScope === "global"
       ? "Showing context sent with every chat in this browser."
@@ -4378,6 +4540,14 @@ if (addContextEntryBtnEl) {
     }
   });
 }
+
+exportContextBtnEl?.addEventListener("click", exportContextEntries);
+importContextBtnEl?.addEventListener("click", () => importContextInputEl?.click());
+importContextInputEl?.addEventListener("change", () => {
+  const files = [...importContextInputEl.files];
+  importContextInputEl.value = "";
+  if (files.length) previewContextImport(files);
+});
 
 if (copyContextPreambleBtnEl) {
   copyContextPreambleBtnEl.addEventListener("click", async () => {

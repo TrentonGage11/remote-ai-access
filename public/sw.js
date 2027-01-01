@@ -1,6 +1,6 @@
-const CACHE = "raa-shell-v10";
-const SHELL = ["/", "/index.html", "/styles.css?v=20270101b", "/app.js?v=20261230b", "/api-auth.js?v=20260822a", "/filelab.js?v=20270101c", "/provider-selection.js", "/chat-job-recovery.js", "/offline-drafts.js", "/pwa.js", "/offline.html", "/manifest.webmanifest", "/icon.svg", "/vendor/katex/katex.min.css", "/vendor/katex/katex.mjs"];
-const SHELL_PATHS = new Set(["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/offline-drafts.js", "/pwa.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"]);
+const CACHE = "raa-shell-v11";
+const SHELL = ["/", "/index.html", "/styles.css?v=20270101d", "/app.js?v=20270101d", "/api-auth.js?v=20260822a", "/filelab.js?v=20270101c", "/provider-selection.js", "/chat-job-recovery.js", "/offline-drafts.js", "/context-bundle.js", "/pwa.js", "/offline.html", "/manifest.webmanifest", "/icon.svg", "/vendor/katex/katex.min.css", "/vendor/katex/katex.mjs"];
+const SHELL_PATHS = new Set(["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/offline-drafts.js", "/context-bundle.js", "/pwa.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"]);
 const SHELL_URLS = new Set(SHELL.map((item) => new URL(item, self.location.origin).href));
 let cacheGeneration = 0;
 function purgeAuthenticatedCache() {
@@ -41,7 +41,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (request.method !== "GET") return;
-  const cacheable = ["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/offline-drafts.js", "/pwa.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
+  const cacheable = ["/", "/index.html", "/styles.css", "/app.js", "/filelab.js", "/provider-selection.js", "/chat-job-recovery.js", "/offline-drafts.js", "/context-bundle.js", "/pwa.js", "/api-auth.js", "/sw.js", "/manifest.webmanifest", "/icon.svg", "/offline.html"].includes(url.pathname) || url.pathname.startsWith("/vendor/");
   if (!cacheable) {
     if (request.mode === "navigate") {
       event.respondWith(fetch(request).then((response) => response.status === 401 ? handleSignedOut(request, response) : response).catch(() => caches.match("/offline.html")));

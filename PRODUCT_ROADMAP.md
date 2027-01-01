@@ -264,7 +264,9 @@ core service until their runtime and security boundaries are understood.
 - **Open Knowledge Format / OKF Memory** — portable Markdown/YAML knowledge bundles
   with provenance and freshness metadata. Best fit: workspace context export, durable
   memory import/export, Code Map context, and reviewable evidence bundles rather than
-  an opaque vector-only memory store.
+  an opaque vector-only memory store. **Implemented, not deployed yet (Jan 1, 2027):**
+  the Context Manager exports the entries of a scope as an OKF v0.3 zip and imports
+  notes from a zip or Markdown files after a preview.
 - **Taste Skill / World Taste** — local design and browser-check skills. Best fit:
   optional UI/3D quality gates for Design Lab, File Lab previews, and future browser
   sandbox verification. Keep reference fetching and screenshots bounded to the local
