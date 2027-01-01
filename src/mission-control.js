@@ -201,6 +201,28 @@ export function buildMissionRunMessage(task, agent, instructions = "") {
   ].filter(Boolean).join("\n\n");
 }
 
+// Chat compaction cuts the middle out of a message over the limit, which would
+// drop instructions. A long message is sent whole, as several shorter ones.
+export function splitMissionRunMessage(message, maxChars) {
+  const header = (part, total) => `[Task message, part ${part} of ${total}]\n`;
+  if (message.length <= maxChars) return [{ role: "user", content: message }];
+  const room = maxChars - header(999, 999).length;
+  const parts = [];
+  let rest = message;
+  while (rest.length > room) {
+    const window = rest.slice(0, room + 1);
+    const half = room / 2;
+    const breakAt = ["\n\n", "\n", " "].map((mark) => window.lastIndexOf(mark)).find((index) => index > half);
+    let end = breakAt ?? room;
+    // Keep both halves of an emoji or other surrogate pair together.
+    if (/[\uD800-\uDBFF]/.test(rest[end - 1])) end -= 1;
+    parts.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  parts.push(rest);
+  return parts.map((content, index) => ({ role: "user", content: header(index + 1, parts.length) + content }));
+}
+
 export function addMissionNote(task, { type, text, by }, now = new Date().toISOString()) {
   const kind = String(type || "note").trim().toLowerCase();
   const body = String(text || "").trim().slice(0, MISSION_LIMITS.noteChars);

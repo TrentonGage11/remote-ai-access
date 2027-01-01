@@ -139,6 +139,7 @@ import {
   addMissionNote,
   applyMissionRun,
   buildMissionRunMessage,
+  splitMissionRunMessage,
   describeMissionAgent,
   describeMissionTask,
   lostMissionRun,
@@ -10437,9 +10438,9 @@ app.post("/api/mission-control/tasks/:taskId/runs", async (req, res) => {
       const agent = task.agentId ? db.agents.find((item) => item.id === task.agentId && item.workspaceCode === workspaceCode) : null;
       const block = missionRunBlock(task, agent);
       if (block) return { status: 409, error: block };
-      const content = buildMissionRunMessage(task, agent, req.body?.instructions);
+      const messages = splitMissionRunMessage(buildMissionRunMessage(task, agent, req.body?.instructions), chatMessageMaxChars);
       const runReq = Object.create(req);
-      runReq.body = { provider, model, agentMode: true, toolProfile, autoCompact: true, messages: [{ role: "user", content }] };
+      runReq.body = { provider, model, agentMode: true, toolProfile, autoCompact: true, messages };
       const job = enqueueChatJob(runReq);
       job.missionTaskId = task.id;
       applyMissionRun(db, task.id, workspaceCode, missionRunSnapshot(job));
