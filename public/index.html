@@ -13,7 +13,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
-    <link rel="stylesheet" href="styles.css?v=20261230a" />
+    <link rel="stylesheet" href="styles.css?v=20270101d" />
   </head>
   <body>
     <div id="offlineBanner" class="offline-banner" hidden>Offline mode: drafts stay local until you reconnect.</div>
@@ -135,8 +135,12 @@
               </label>
               <button id="addContextEntryBtn" class="btn btn-soft" type="button">Add Entry</button>
               <button id="copyContextPreambleBtn" class="btn btn-soft" type="button">Copy Preamble</button>
+              <button id="exportContextBtn" class="btn btn-soft" type="button" title="Download the entries of this scope as Markdown notes (Open Knowledge Format)">Export</button>
+              <button id="importContextBtn" class="btn btn-soft" type="button" title="Add notes from a .zip or .md file to this scope">Import</button>
+              <input id="importContextInput" type="file" accept=".zip,.md" multiple hidden />
               </div>
               <p id="contextStatus" class="muted-inline">Stored in this browser only.</p>
+              <section id="contextImportPreview" class="context-import" aria-label="Notes to import" hidden></section>
               <ul id="contextList" class="context-list"></ul>
             </div>
           </details>
@@ -448,6 +452,6 @@
     </div>
 
     <script src="api-auth.js?v=20260822a"></script>
-    <script type="module" src="app.js?v=20261230b"></script>
+    <script type="module" src="app.js?v=20270101d"></script>
   </body>
 </html>
