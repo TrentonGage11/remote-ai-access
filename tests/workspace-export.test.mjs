@@ -193,15 +193,15 @@ test("workspace export and import round trips", { skip, timeout: 90_000 }, async
 
   await t.test("a ZIP keeps empty folders and leaves files that are in their way", async () => {
     await createWorkspace("zip-empty", { "a.txt": "1" });
-    for (const name of ["uploads", "data/[raw] new", "taken"]) await fsp.mkdir(path.join(dir("zip-empty"), name), { recursive: true });
+    for (const name of ["uploads", "data/[raw] new", "taken", "blocked/below"]) await fsp.mkdir(path.join(dir("zip-empty"), name), { recursive: true });
     await runTool("zip-empty", { action: "export", archivePath: "out.zip" });
-    await createWorkspace("zip-empty-target", { taken: "a file" });
+    await createWorkspace("zip-empty-target", { taken: "a file", blocked: "a file" });
     await fsp.copyFile(path.join(dir("zip-empty"), "out.zip"), path.join(dir("zip-empty-target"), "out.zip"));
     const imported = await runTool("zip-empty-target", { action: "import", archivePath: "out.zip", targetPath: "." });
     assert.equal(imported.ok, true, imported.error);
     for (const name of ["uploads", "data/[raw] new"]) assert.ok((await fsp.stat(path.join(dir("zip-empty-target"), name))).isDirectory(), name);
     assert.equal(await read("zip-empty-target", "taken"), "a file");
-    assert.deepEqual(imported.skipped.filter((item) => item.path === "taken"), [{ path: "taken", reason: "a file is in the way" }]);
+    assert.deepEqual(imported.skipped.filter((item) => item.reason === "a file is in the way").map((item) => item.path).sort(), ["blocked/below", "taken"]);
   });
 
   await t.test("a ZIP whose entries would overwrite each other is refused", async () => {
