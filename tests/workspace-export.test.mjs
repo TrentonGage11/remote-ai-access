@@ -191,6 +191,19 @@ test("workspace export and import round trips", { skip, timeout: 90_000 }, async
     assert.ok((await read("zip-target", ".audit-log.jsonl")).startsWith(before));
   });
 
+  await t.test("a ZIP keeps empty folders and leaves files that are in their way", async () => {
+    await createWorkspace("zip-empty", { "a.txt": "1" });
+    for (const name of ["uploads", "data/[raw] new", "taken"]) await fsp.mkdir(path.join(dir("zip-empty"), name), { recursive: true });
+    await runTool("zip-empty", { action: "export", archivePath: "out.zip" });
+    await createWorkspace("zip-empty-target", { taken: "a file" });
+    await fsp.copyFile(path.join(dir("zip-empty"), "out.zip"), path.join(dir("zip-empty-target"), "out.zip"));
+    const imported = await runTool("zip-empty-target", { action: "import", archivePath: "out.zip", targetPath: "." });
+    assert.equal(imported.ok, true, imported.error);
+    for (const name of ["uploads", "data/[raw] new"]) assert.ok((await fsp.stat(path.join(dir("zip-empty-target"), name))).isDirectory(), name);
+    assert.equal(await read("zip-empty-target", "taken"), "a file");
+    assert.deepEqual(imported.skipped.filter((item) => item.path === "taken"), [{ path: "taken", reason: "a file is in the way" }]);
+  });
+
   await t.test("a ZIP whose entries would overwrite each other is refused", async () => {
     await createWorkspace("zip-clash", { "a.txt": "1", "a.txt ": "2" });
     await runTool("zip-clash", { action: "export", archivePath: "out.zip" });

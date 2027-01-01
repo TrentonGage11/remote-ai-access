@@ -125,13 +125,15 @@ export function zipinfoLineIsSymbolicLink(line) {
 /**
  * Lists the regular files below an unpacked staging folder as forward-slash
  * relative paths. Anything other than a regular file or a folder is refused.
+ * Folders with nothing in them are added to emptyFolders.
  */
-export async function listUnpackedFiles(root, { limit = ARCHIVE_ENTRY_LIMIT } = {}) {
+export async function listUnpackedFiles(root, { limit = ARCHIVE_ENTRY_LIMIT, emptyFolders = [] } = {}) {
   const files = [];
   const stack = [""];
   while (stack.length > 0) {
     const relDir = stack.pop();
     const entries = await fsp.readdir(path.join(root, relDir), { withFileTypes: true });
+    if (relDir && entries.length === 0) emptyFolders.push(relDir);
     for (const entry of entries) {
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       const stat = await fsp.lstat(path.join(root, rel)).catch((error) => {
@@ -142,7 +144,7 @@ export async function listUnpackedFiles(root, { limit = ARCHIVE_ENTRY_LIMIT } = 
       if (stat.isDirectory()) stack.push(rel);
       else if (stat.isFile()) files.push(rel);
       else throw badRequest(`archive contains an unsupported entry: ${rel}`);
-      if (files.length > limit) throw badRequest(`archive has more than ${limit} entries`);
+      if (files.length + emptyFolders.length > limit) throw badRequest(`archive has more than ${limit} entries`);
     }
   }
   return files.sort();
