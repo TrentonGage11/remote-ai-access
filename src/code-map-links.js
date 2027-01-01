@@ -39,6 +39,51 @@ function parseJsonWithComments(text) {
   return JSON.parse(withoutComments.replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/g, (token) => (token[0] === '"' ? token : "")));
 }
 
+// Matches "*" (or any other star item) against any run of items, retrying only from the last star.
+function matchesItems(pattern, items, star, same) {
+  let at = 0, index = 0, starAt = -1, resume = 0;
+  while (index < items.length) {
+    if (at < pattern.length && pattern[at] === star) { starAt = at++; resume = index; }
+    else if (at < pattern.length && same(pattern[at], items[index])) { at++; index++; }
+    else if (starAt >= 0) { at = starAt + 1; index = ++resume; }
+    else return false;
+  }
+  while (pattern[at] === star) at++;
+  return at === pattern.length;
+}
+
+const sameCharacter = (expected, actual) => expected === "?" || expected === actual;
+const sameSegment = (expected, actual) => matchesItems(expected, actual, "*", sameCharacter);
+const matchesAny = (globs, segments) => globs.some((glob) => matchesItems(glob, segments, "**", sameSegment));
+
+// Turns tsconfig "include" and "exclude" items into path segments; a plain folder means everything below it.
+function readGlobs(directory, list) {
+  return (Array.isArray(list) ? list : []).filter((item) => typeof item === "string").flatMap((item) => {
+    const joined = joinInRoot(directory, item.replace(/^\$\{configDir\}/, "."));
+    if (joined === null) return [];
+    const segments = joined.split("/").filter(Boolean);
+    return [/[.*?]/.test(segments.at(-1) || "") ? segments : [...segments, "**"]];
+  });
+}
+
+// The configs of one folder that apply to a file: those that name it first, then those that name no files.
+function configsFor(project, filePath) {
+  if (project.length === 1) return project;
+  const segments = filePath.split("/");
+  const open = [], named = [];
+  for (const config of project) {
+    // "exclude" narrows "include" but never a file listed in "files".
+    if (config.files.has(filePath)) named.push(config);
+    else if (matchesAny(config.exclude, segments)) continue;
+    else if (!config.include) open.push(config);
+    else if (matchesAny(config.include, segments)) named.push(config);
+  }
+  if (named.length || open.length) return [...named, ...open];
+  // Tests and scripts are often left out of every config; only an unambiguous alias is used for them.
+  const withAliases = project.filter((config) => config.scope);
+  return withAliases.length === 1 ? withAliases : [];
+}
+
 function readConfigs(configs) {
   const goModules = [];
   const aliases = new Map();
@@ -58,10 +103,17 @@ function readConfigs(configs) {
       if (main) packageMains.set(directory, main);
       continue;
     }
-    // A config ends its project, so parent aliases do not apply unless it extends a file above it.
-    if (!aliases.has(directory)) aliases.set(directory, { scopes: [], inherits: false });
-    const project = aliases.get(directory);
-    if ([settings.extends].flat().some((item) => typeof item === "string" && item.startsWith("../"))) project.inherits = true;
+    const files = (Array.isArray(settings.files) ? settings.files : []).filter((item) => typeof item === "string");
+    const project = {
+      // A config ends its project, so parent aliases do not apply unless it extends a file above it.
+      inherits: [settings.extends].flat().some((item) => typeof item === "string" && item.startsWith("../")),
+      files: new Set(files.map((item) => joinInRoot(directory, item))),
+      include: files.length || Array.isArray(settings.include) ? readGlobs(directory, settings.include) : null,
+      exclude: readGlobs(directory, settings.exclude),
+      scope: null
+    };
+    if (!aliases.has(directory)) aliases.set(directory, []);
+    aliases.get(directory).push(project);
     const compiler = settings.compilerOptions;
     if (!compiler || typeof compiler !== "object") continue;
     const hasBaseUrl = typeof compiler.baseUrl === "string";
@@ -75,7 +127,7 @@ function readConfigs(configs) {
     }
     patterns.sort((left, right) => Number(left.wildcard) - Number(right.wildcard) || right.prefix.length - left.prefix.length);
     if (!patterns.length && !hasBaseUrl) continue;
-    project.scopes.push({ base, patterns, hasBaseUrl });
+    project.scope = { base, patterns, hasBaseUrl };
   }
   goModules.sort((left, right) => right.name.length - left.name.length);
   return { goModules, aliases, packageMains };
@@ -117,9 +169,11 @@ function resolveJs(source, filePath, context) {
   }
   if (!specifier || specifier.startsWith("/") || /^[a-z][a-z\d+.-]*:/i.test(specifier)) return [];
   for (const ancestor of ancestorsOf(directory)) {
-    const project = context.aliases.get(ancestor);
-    if (!project) continue;
-    for (const { base, patterns, hasBaseUrl } of project.scopes) {
+    const project = configsFor(context.aliases.get(ancestor) || [], filePath);
+    if (!project.length) continue;
+    for (const { scope } of project) {
+      if (!scope) continue;
+      const { base, patterns, hasBaseUrl } = scope;
       for (const pattern of patterns) {
         const matches = pattern.wildcard
           ? specifier.length >= pattern.prefix.length + pattern.suffix.length && specifier.startsWith(pattern.prefix) && specifier.endsWith(pattern.suffix)
@@ -136,7 +190,7 @@ function resolveJs(source, filePath, context) {
         if (found) return [found];
       }
     }
-    if (!project.inherits) break;
+    if (!project.some((config) => config.inherits)) break;
   }
   return [];
 }
