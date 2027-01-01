@@ -2439,7 +2439,7 @@ function loadGlobalContextEntries() {
 }
 
 function saveGlobalContextEntries(entries) {
-  storageSet(CONTEXT_GLOBAL_KEY, JSON.stringify(normalizeContextEntries(entries)));
+  return storageSet(CONTEXT_GLOBAL_KEY, JSON.stringify(normalizeContextEntries(entries)));
 }
 
 function getChatContextEntries(chat) {
@@ -2456,12 +2456,26 @@ function getContextEntriesForScope(scope) {
 
 function writeScopedContextEntries(scope, chat, entries) {
   if (scope === "global") {
-    saveGlobalContextEntries(entries);
-    return;
+    return saveGlobalContextEntries(entries);
   }
   const target = chat || getActiveChat();
   target.contextEntries = normalizeContextEntries(entries);
-  saveState();
+  return saveState();
+}
+
+// Saves imported entries, or puts everything back when browser storage is full.
+function saveImportedContext(scope, chat, entries) {
+  if (scope === "global") return saveGlobalContextEntries(entries);
+  const previous = chat.contextEntries;
+  const status = statusEl?.textContent;
+  // A failed save clears these copies to make room, which an import must not cost.
+  const copies = [CHAT_BACKUPS_KEY, HISTORY_EXPORT_KEY].map((key) => [key, storageGet(key)]);
+  if (writeScopedContextEntries(scope, chat, entries)) return true;
+  // Saving rebuilds the chat objects, so the one passed in may no longer be in use.
+  for (const item of state.chats) if (item.id === chat.id) item.contextEntries = previous;
+  for (const [key, value] of copies) if (value !== null) storageSet(key, value);
+  if (statusEl) statusEl.textContent = status;
+  return false;
 }
 
 function setContextEntriesForScope(scope, entries) {
@@ -2702,7 +2716,10 @@ function renderContextImport(plan, skipped, scope, chatId) {
     }
     const existing = scope === "global" ? loadGlobalContextEntries() : getChatContextEntries(chat);
     const result = applyContextImport(existing, plan.filter((_, index) => boxes[index].checked), { maxEntries: CONTEXT_MAX_ENTRIES, createId: uid });
-    writeScopedContextEntries(scope, chat, result.entries);
+    if (!saveImportedContext(scope, chat, result.entries)) {
+      setContextStatus("Nothing was imported, because browser storage is full or unavailable. Choose fewer notes or free up space, then try again.");
+      return;
+    }
     closeContextImport();
     renderContextPanel();
     setContextStatus(`Added ${result.added} and replaced ${result.updated} in ${contextScopeLabel(scope)}.${result.leftOut ? ` ${result.leftOut} did not fit: the limit is ${CONTEXT_MAX_ENTRIES} entries.` : ""}`);
