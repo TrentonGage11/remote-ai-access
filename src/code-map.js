@@ -1,12 +1,13 @@
 import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { parse as parseTypeScript } from "@typescript-eslint/parser";
-import { CODE_MAP_CONFIG_NAME, linkCodeMapEntries } from "./code-map-links.js";
+import { CODE_MAP_CONFIG_NAME, codeMapConfigExtends, linkCodeMapEntries } from "./code-map-links.js";
 
 const DEFAULT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".rb", ".php"]);
 const IGNORED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build", "coverage"]);
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_CONFIG_FILES = 1000;
+const MAX_OTHER_JSON_FILES = 10_000;
 const MAX_CONFIG_BYTES = 64 * 1024;
 const BUILTIN_MODULES = new Set([
   "assert", "buffer", "child_process", "crypto", "events", "fs", "http", "https", "net", "os", "path", "process", "stream", "tls", "url", "util", "worker_threads", "zlib"
@@ -230,12 +231,21 @@ function classifyDependency(source, filePath) {
   return { source: value, kind: BUILTIN_MODULES.has(packageName) ? "builtin" : "package", packageName };
 }
 
-async function readConfigFiles(root, fsOps, files) {
+async function readConfigFiles(root, fsOps, { files, otherJson }) {
   const configs = [];
-  for (const file of files) {
+  const queue = files.map((file) => ({ file, extendedOnly: false }));
+  for (const { file, extendedOnly } of queue) {
     try {
       if ((await fsOps.stat(file)).size > MAX_CONFIG_BYTES) continue;
-      configs.push({ path: relativeFile(root, file), text: await fsOps.readFile(file, "utf8") });
+      const config = { path: relativeFile(root, file), text: await fsOps.readFile(file, "utf8"), extendedOnly };
+      configs.push(config);
+      // A shared config can have any name, such as configs/base.json.
+      for (const candidates of codeMapConfigExtends(config)) {
+        const target = candidates.find((item) => otherJson.has(item));
+        if (!target || queue.length >= MAX_CONFIG_FILES) continue;
+        queue.push({ file: otherJson.get(target), extendedOnly: true });
+        otherJson.delete(target);
+      }
     } catch (error) {
       if (!["EACCES", "ENOENT", "EPERM"].includes(error?.code)) throw error;
     }
@@ -250,8 +260,11 @@ async function collectFiles(root, fsOps, extensions, configs, files = [], curren
       await collectFiles(root, fsOps, extensions, configs, files, path.join(current, entry.name));
     } else if (entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())) {
       files.push(path.join(current, entry.name));
-    } else if (entry.isFile() && configs.length < MAX_CONFIG_FILES && CODE_MAP_CONFIG_NAME.test(entry.name)) {
-      configs.push(path.join(current, entry.name));
+    } else if (entry.isFile() && CODE_MAP_CONFIG_NAME.test(entry.name)) {
+      if (configs.files.length < MAX_CONFIG_FILES) configs.files.push(path.join(current, entry.name));
+    } else if (entry.isFile() && entry.name.endsWith(".json") && configs.otherJson.size < MAX_OTHER_JSON_FILES) {
+      const file = path.join(current, entry.name);
+      configs.otherJson.set(relativeFile(root, file), file);
     }
     if (files.length >= 10_000) break;
   }
@@ -262,7 +275,7 @@ export async function buildCodeMap(rootPath, options = {}, fsOps = fsp) {
   const root = path.resolve(rootPath);
   const extensions = options.extensions instanceof Set ? options.extensions : DEFAULT_EXTENSIONS;
   const maxFiles = normalizeLimit(options.maxFiles, 10_000);
-  const configFiles = [];
+  const configFiles = { files: [], otherJson: new Map() };
   const files = (await collectFiles(root, fsOps, extensions, configFiles)).slice(0, maxFiles);
   const entries = [];
   // Maps a path to its last parse, so a rebuild only reads the files that changed.
