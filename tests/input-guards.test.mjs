@@ -81,6 +81,13 @@ test("checks archive entry names before unpacking", async () => {
   assert.equal(zipinfoLineIsSymbolicLink("drwxr-xr-x  3.0 unx        0 bx stor 24-Jan-01 00:00 dir/"), false);
 });
 
+test("reads link names from a listing and matches them literally", async () => {
+  const { unzipLiteralPattern, zipinfoLineEntryName } = await import("../src/input-guards.js");
+  assert.equal(zipinfoLineEntryName("lrwxrwxrwx  3.0 unx       11 bx stor 24-Jan-01 00:00 dir/a  link"), "dir/a  link");
+  assert.equal(zipinfoLineEntryName("lrwxrwxrwx"), "");
+  assert.equal(unzipLiteralPattern("-a*[b]?\\c"), "[-]a[*][[]b][?]\\\\c");
+});
+
 test("lists unpacked regular files and refuses links", async (t) => {
   const { listUnpackedFiles } = await import("../src/input-guards.js");
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-unpacked-"));

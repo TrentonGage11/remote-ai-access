@@ -1837,7 +1837,10 @@ bundleExportBtnEl?.addEventListener("click", async () => {
     URL.revokeObjectURL(link.href);
     const metadata = data.metadata ? ` plus ${data.metadata.snapshots} snapshots, ${data.metadata.recipes} recipes, and ${data.metadata.audit} audit entries` : "";
     const history = data.metadata?.gitHistory ? " Git history is included." : data.metadata?.gitHistoryReason ? ` Git history was left out: ${data.metadata.gitHistoryReason}.` : "";
-    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history} Keep the password safe.`;
+    const leftOut = data.skippedCount
+      ? ` Left out ${data.skippedCount} item(s) that a bundle cannot hold: ${data.skipped.slice(0, 5).map((item) => `${item.path} (${item.reason})`).join(", ")}${data.skippedCount > 5 ? ", and more" : ""}.`
+      : "";
+    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history}${leftOut} Keep the password safe.`;
   } catch (error) {
     bundleStatusEl.textContent = `Bundle export error: ${error.message}`;
   }
