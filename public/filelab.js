@@ -199,6 +199,10 @@ const codeMapRefreshBtnEl = document.getElementById("codeMapRefreshBtn");
 const codeMapStatusEl = document.getElementById("codeMapStatus");
 const codeMapSummaryEl = document.getElementById("codeMapSummary");
 const codeMapResultsEl = document.getElementById("codeMapResults");
+const codeMapFiltersEl = document.getElementById("codeMapFilters");
+const codeMapFilterInputEl = document.getElementById("codeMapFilterInput");
+const codeMapSortInputEl = document.getElementById("codeMapSortInput");
+let codeMapData = null;
 const bundlePathsInputEl = document.getElementById("bundlePathsInput");
 const bundlePasswordInputEl = document.getElementById("bundlePasswordInput");
 const bundleMetadataInputEl = document.getElementById("bundleMetadataInput");
@@ -1697,23 +1701,86 @@ function workspaceSearchRequest() {
   };
 }
 
-function renderCodeMap(data) {
+const CODE_MAP_LINK_PREVIEW = 8;
+
+function showCodeMapFile(filePath) {
+  const findCard = () => [...codeMapResultsEl.children].find((item) => item.dataset.path === filePath);
+  if (!findCard()) {
+    codeMapFilterInputEl.value = "";
+    renderCodeMap();
+  }
+  const card = findCard();
+  if (!card) return;
+  codeMapResultsEl.querySelector(".is-current")?.classList.remove("is-current");
+  card.classList.add("is-current");
+  card.scrollIntoView({ block: "nearest" });
+  card.querySelector(".code-map-open")?.focus({ preventScroll: true });
+}
+
+function codeMapLinkRow(label, paths, total = paths.length) {
+  const row = document.createElement("div");
+  row.className = "code-map-links";
+  const title = document.createElement("span");
+  title.className = "code-map-links-label";
+  title.textContent = `${label} ${total}`;
+  row.append(title);
+  const addLink = (filePath) => {
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "code-map-link";
+    link.textContent = filePath;
+    link.title = `Show ${filePath} in the code map`;
+    link.addEventListener("click", () => showCodeMapFile(filePath));
+    row.append(link);
+    return link;
+  };
+  paths.slice(0, CODE_MAP_LINK_PREVIEW).forEach(addLink);
+  const hidden = paths.slice(CODE_MAP_LINK_PREVIEW);
+  if (hidden.length) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "code-map-link code-map-more";
+    more.textContent = `Show ${hidden.length} more`;
+    more.addEventListener("click", () => {
+      more.remove();
+      hidden.map(addLink)[0].focus();
+    });
+    row.append(more);
+  }
+  return row;
+}
+
+function visibleCodeMapFiles() {
+  const files = Array.isArray(codeMapData?.files) ? codeMapData.files : [];
+  const term = String(codeMapFilterInputEl?.value || "").trim().toLowerCase();
+  const matching = term
+    ? files.filter((file) => file.path.toLowerCase().includes(term) || (file.symbols || []).some((item) => item.name.toLowerCase().includes(term)))
+    : [...files];
+  if (codeMapSortInputEl?.checked) matching.sort((left, right) => (right.usedByCount || 0) - (left.usedByCount || 0) || left.path.localeCompare(right.path));
+  return matching;
+}
+
+function renderCodeMap() {
   if (!codeMapResultsEl) return;
   codeMapResultsEl.replaceChildren();
-  for (const file of Array.isArray(data.files) ? data.files : []) {
+  const total = codeMapData?.files?.length || 0;
+  const files = visibleCodeMapFiles();
+  if (codeMapFiltersEl) codeMapFiltersEl.hidden = total === 0;
+  for (const file of files) {
     const card = document.createElement("article");
     card.className = "code-map-file";
+    card.dataset.path = file.path;
     const heading = document.createElement("div");
     heading.className = "code-map-file-heading";
     const open = document.createElement("button");
     open.type = "button";
     open.className = "btn btn-soft code-map-open";
     open.textContent = file.path;
-    open.addEventListener("click", () => openFileByPath(file.path).catch((error) => setStatus(`Error: ${error.message}`)));
+    open.addEventListener("click", () => openFileByPath([codeMapData.path, file.path].filter((part) => part && part !== ".").join("/")).catch((error) => setStatus(`Error: ${error.message}`)));
     heading.append(open);
     const meta = document.createElement("span");
     meta.className = "tab-meta";
-    meta.textContent = `${file.symbols?.length || 0} symbols · ${file.imports?.length || 0} imports`;
+    meta.textContent = `${file.symbols?.length || 0} symbols · ${file.imports?.length || 0} imports · used by ${file.usedByCount || 0}`;
     heading.append(meta);
     card.append(heading);
     const details = document.createElement("div");
@@ -1721,13 +1788,15 @@ function renderCodeMap(data) {
     const symbols = (file.symbols || []).map((item) => `${item.kind} ${item.name} · L${item.line}`).join("  •  ");
     const imports = (file.imports || []).map((item) => `${item.source} · L${item.line}`).join("  •  ");
     details.textContent = [symbols && `Symbols: ${symbols}`, imports && `Imports: ${imports}`].filter(Boolean).join("\n") || "No symbols or imports detected.";
+    if (file.linksTo?.length) card.append(codeMapLinkRow("Uses", file.linksTo));
+    if (file.usedBy?.length) card.append(codeMapLinkRow("Used by", file.usedBy, file.usedByCount));
     card.append(details);
     codeMapResultsEl.append(card);
   }
-  if (!data.files?.length) {
+  if (!files.length) {
     const empty = document.createElement("p");
     empty.className = "muted-inline";
-    empty.textContent = "No supported source files were found in this folder.";
+    empty.textContent = total ? "No file or symbol matches." : "No supported source files were found in this folder.";
     codeMapResultsEl.append(empty);
   }
 }
@@ -1742,9 +1811,10 @@ async function loadCodeMap(forceRefresh = false) {
   codeMapStatusEl.textContent = forceRefresh ? "Refreshing code map…" : "Loading code map…";
   try {
     const data = await apiJson(`/api/files/code-map?${query.toString()}`);
-    renderCodeMap(data);
+    codeMapData = data;
+    renderCodeMap();
     const summary = data.summary || {};
-    codeMapSummaryEl.textContent = `${summary.fileCount || 0} files · ${summary.symbolCount || 0} symbols · ${summary.importCount || 0} imports · ${summary.dependencyCount || 0} dependencies`;
+    codeMapSummaryEl.textContent = `${summary.fileCount || 0} files · ${summary.symbolCount || 0} symbols · ${summary.importCount || 0} imports · ${summary.linkCount || 0} links between files`;
     codeMapStatusEl.textContent = `${summary.fileCount || 0} files indexed${summary.skippedCount ? ` · ${summary.skippedCount} skipped` : ""}.`;
   } catch (error) {
     codeMapStatusEl.textContent = `Code map error: ${error.message}`;
@@ -1837,7 +1907,10 @@ bundleExportBtnEl?.addEventListener("click", async () => {
     URL.revokeObjectURL(link.href);
     const metadata = data.metadata ? ` plus ${data.metadata.snapshots} snapshots, ${data.metadata.recipes} recipes, and ${data.metadata.audit} audit entries` : "";
     const history = data.metadata?.gitHistory ? " Git history is included." : data.metadata?.gitHistoryReason ? ` Git history was left out: ${data.metadata.gitHistoryReason}.` : "";
-    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history} Keep the password safe.`;
+    const leftOut = data.skippedCount
+      ? ` Left out ${data.skippedCount} item(s) that a bundle cannot hold: ${data.skipped.slice(0, 5).map((item) => `${item.path} (${item.reason})`).join(", ")}${data.skippedCount > 5 ? ", and more" : ""}.`
+      : "";
+    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history}${leftOut} Keep the password safe.`;
   } catch (error) {
     bundleStatusEl.textContent = `Bundle export error: ${error.message}`;
   }
@@ -2305,6 +2378,7 @@ async function downloadActiveFile(path, onProgress) {
   link.click();
   link.remove();
   URL.revokeObjectURL(objectUrl);
+  return { warning: response.headers.get("x-archive-warning") || "" };
 }
 
 function normalizeRelativePath(value) {
@@ -3242,6 +3316,8 @@ workspaceReplacePreviewBtnEl?.addEventListener("click", previewWorkspaceReplace)
 workspaceReplaceApplyBtnEl?.addEventListener("click", applyWorkspaceReplace);
 codeMapBtnEl?.addEventListener("click", () => loadCodeMap(false));
 codeMapRefreshBtnEl?.addEventListener("click", () => loadCodeMap(true));
+codeMapFilterInputEl?.addEventListener("input", () => renderCodeMap());
+codeMapSortInputEl?.addEventListener("change", () => renderCodeMap());
 codeMapPathInputEl?.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();
@@ -3468,7 +3544,7 @@ downloadBtnEl.addEventListener("click", async () => {
     downloadBtnEl.disabled = true;
     downloadBtnEl.textContent = "Downloading…";
     setDownloadProgress({ message: "Preparing download…" });
-    await downloadActiveFile(selectedPath, (loaded, total) => {
+    const { warning } = await downloadActiveFile(selectedPath, (loaded, total) => {
       const hasTotal = total > 0;
       const percent = hasTotal ? Math.min(100, Math.round((loaded / total) * 100)) : null;
       setDownloadProgress({
@@ -3479,8 +3555,8 @@ downloadBtnEl.addEventListener("click", async () => {
           : `${formatByteSize(loaded)} received`
       });
     });
-    setDownloadProgress({ message: "Download complete", loaded: 1, total: 1 });
-    setStatus(`Downloaded ${selectedPath}`);
+    setDownloadProgress({ message: warning ? "Downloaded, but too large for RAiA to import" : "Download complete", loaded: 1, total: 1 });
+    setStatus(warning ? `Downloaded ${selectedPath}. ${warning}` : `Downloaded ${selectedPath}`);
   } catch (error) {
     setDownloadProgress({ message: "Download failed" });
     setStatus(`Error: ${error.message}`);

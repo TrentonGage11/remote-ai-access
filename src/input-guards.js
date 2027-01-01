@@ -78,7 +78,14 @@ export function assertGitRevision(value, label = "ref") {
   return revision;
 }
 
-const ARCHIVE_ENTRY_LIMIT = 20000;
+// Import lists, unpacks and copies every entry, so the count stays bounded.
+export const ARCHIVE_ENTRY_LIMIT = 100000;
+
+/** Text for whoever made an archive that import would refuse, or "". */
+export function archiveEntryLimitWarning(count, { limit = ARCHIVE_ENTRY_LIMIT } = {}) {
+  if (!(count > limit)) return "";
+  return `This ZIP has ${count} files and folders. RAiA can import at most ${limit}, so it cannot restore this ZIP. Export smaller folders one at a time instead.`;
+}
 
 /**
  * Checks the entry names of an archive before it is unpacked and returns them
@@ -100,6 +107,16 @@ export function assertSafeArchiveEntryNames(names, { limit = ARCHIVE_ENTRY_LIMIT
   });
 }
 
+/** The entry name at the end of a line of `unzip -Z -s` output, or "". */
+export function zipinfoLineEntryName(line) {
+  return /^\S{10}\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\S+\s\S+ (.+)$/.exec(String(line ?? ""))?.[1] || "";
+}
+
+/** Turns an entry name into an `unzip -x` pattern that matches only that name. */
+export function unzipLiteralPattern(name) {
+  return String(name).replace(/[\\?*[]/g, (char) => (char === "\\" ? "\\\\" : `[${char}]`)).replace(/^-/, "[-]");
+}
+
 /** True when a line of `unzip -Z -s` output describes a symbolic link entry. */
 export function zipinfoLineIsSymbolicLink(line) {
   return /^l[rwxsStT-]{9}\s/.test(String(line ?? ""));
@@ -117,7 +134,10 @@ export async function listUnpackedFiles(root, { limit = ARCHIVE_ENTRY_LIMIT } = 
     const entries = await fsp.readdir(path.join(root, relDir), { withFileTypes: true });
     for (const entry of entries) {
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
-      const stat = await fsp.lstat(path.join(root, rel));
+      const stat = await fsp.lstat(path.join(root, rel)).catch((error) => {
+        if (error.code === "ENOENT" && rel.includes("\uFFFD")) throw badRequest(`archive has a file name that is not valid UTF-8: ${rel}`);
+        throw error;
+      });
       if (stat.isSymbolicLink()) throw badRequest(`archive contains a symbolic link: ${rel}`);
       if (stat.isDirectory()) stack.push(rel);
       else if (stat.isFile()) files.push(rel);

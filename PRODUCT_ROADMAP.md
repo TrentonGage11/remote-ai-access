@@ -100,6 +100,7 @@ Status: deployed; portable Git-history import is opt-in and bounded
 - Git snapshot references remain previewable; an opt-in Git bundle can import history as remote refs without replacing `.git`
 - Bundle payloads, including Git history, are capped at 25 MiB and 500 files with a bundle-only 48 MiB JSON request ceiling
 - Hardening (not deployed yet): history is checked and imported before any file is written, a failed restore removes it again, and importing the same bundle twice makes no second copy
+- Round trips are tested with the running app (`tests/workspace-export.test.mjs`): executable files stay executable, and links or names that a bundle cannot hold are listed instead of stopping the export
 
 ## Follow-up Features
 
@@ -137,6 +138,12 @@ Status: deployed foundation; semantic dependency metadata added in this batch
   index of symbols/imports/dependencies with bounded parser labels, regex
   fallback, and classified dependency edges. It skips dependency/build folders
   and large files. Full Tree-sitter indexing remains future work.
+  **Implemented, not deployed yet (Jan 1, 2027):** JavaScript, TypeScript, Python,
+  and Go imports resolve to the real files behind them, including tsconfig aliases,
+  Python packages, and Go modules. Each file lists what it uses and what uses it,
+  in File Lab and in the context given to coding subagents. Agents can query the
+  links, the files a change affects, and symbols with the read-only `code_map` tool. Rust, Java, Ruby, and
+  PHP imports are still listed without file links.
 - No automatic commit or deployment: **done guardrail**; the existing write and Git approval gates
   remain authoritative.
 
@@ -367,7 +374,7 @@ artifacts, and evidence-backed pass/fail criteria instead of leaderboard scores.
 ## Recommended follow-on order
 
 1. Add richer Mission Control agent registry, task threads, and heartbeat/delegation controls.
-2. Add parser-specific code-map edges or a full Tree-sitter index where the dependency cost is justified.
+2. Parser-specific code-map edges are implemented for JavaScript, TypeScript, Python, and Go. Add other languages or a full Tree-sitter index where the dependency cost is justified.
 3. Add bounded Node-service deployment support through the privileged helper when the physical server/SaaS work begins.
 4. Add the optional REA execution adapter and reviewable evidence sessions behind explicit approvals.
 5. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.

@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="styles.css?v=20261031b" />
+    <link rel="stylesheet" href="styles.css?v=20270101c" />
   </head>
   <body>
     <div class="bg-glow bg-glow-a" aria-hidden="true"></div>
@@ -241,7 +241,13 @@
                 <button id="codeMapBtn" class="btn" type="button">Build Code Map</button>
                 <button id="codeMapRefreshBtn" class="btn btn-soft" type="button">Refresh</button>
               </div>
-              <p id="codeMapStatus" class="muted-inline" aria-live="polite">Build an index to inspect symbols and imports.</p>
+              <div id="codeMapFilters" class="code-map-controls code-map-filters" hidden>
+                <label for="codeMapFilterInput">Find a file or symbol
+                  <input id="codeMapFilterInput" type="search" placeholder="e.g. auth or renderPage" />
+                </label>
+                <label class="code-map-sort"><input id="codeMapSortInput" type="checkbox" /> Most used first</label>
+              </div>
+              <p id="codeMapStatus" class="muted-inline" aria-live="polite">Build an index to see symbols, and which files use each other.</p>
               <div id="codeMapResults" class="code-map-results" aria-live="polite"></div>
             </div>
           </details>
@@ -371,6 +377,6 @@
     </main>
 
     <script src="api-auth.js"></script>
-    <script type="module" src="filelab.js?v=20261230a"></script>
+    <script type="module" src="filelab.js?v=20270101c"></script>
   </body>
 </html>
