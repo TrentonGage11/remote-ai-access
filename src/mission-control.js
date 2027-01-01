@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isValidTimeZone } from "./agent-recipe-schedule.js";
 import { normalizeTokenUsage } from "./usage-ledger.js";
 
 // Pure helpers for Mission Control records. The server owns storage and access
@@ -11,6 +12,13 @@ export const MISSION_LIMITS = {
   threadEntries: 200,
   noteChars: 4000,
   summaryChars: 600,
+  questionChars: 2000,
+  // Board runs have no chat, so the newest results are kept in full.
+  replyChars: 12_000,
+  fullReplies: 3,
+  instructionChars: 4000,
+  contextNotes: 10,
+  contextChars: 4000,
   files: 30,
   children: 12,
   quietAfterMs: 10 * 60 * 1000
@@ -75,6 +83,15 @@ function describeChild(child) {
   };
 }
 
+function describeQuestion(question) {
+  return {
+    question: clip(question?.prompt, MISSION_LIMITS.questionChars),
+    questionId: String(question?.id || ""),
+    questionDetails: clip(question?.details, MISSION_LIMITS.questionChars),
+    choices: Array.isArray(question?.choices) ? question.choices.map(String) : []
+  };
+}
+
 // Copies what the thread needs, because the queue drops finished jobs after a few hours.
 export function snapshotMissionRun(job, children = []) {
   const status = missionRunStatus(job.status);
@@ -88,8 +105,9 @@ export function snapshotMissionRun(job, children = []) {
     totalTokens: usage ? usage.totalTokens : 0,
     files: (Array.isArray(job.gitTouchedPaths) ? job.gitTouchedPaths : []).slice(0, MISSION_LIMITS.files).map(String),
     mayHaveChangedMore: Boolean(job.gitTouchAll) || (job.gitTouchedPaths?.length || 0) > MISSION_LIMITS.files,
-    question: status === "needs_input" ? clip(job.question?.prompt, MISSION_LIMITS.summaryChars) : "",
+    ...describeQuestion(status === "needs_input" ? job.question : null),
     summary: status === "completed" ? clip(job.result?.reply, MISSION_LIMITS.summaryChars) : "",
+    reply: status === "completed" ? clip(job.result?.reply, MISSION_LIMITS.replyChars) : "",
     error: ["failed", "cancelled"].includes(status) ? clip(job.error?.message, MISSION_LIMITS.summaryChars) : "",
     children: children.slice(0, MISSION_LIMITS.children).map(describeChild)
   };
@@ -109,7 +127,12 @@ export function applyMissionRun(db, taskId, workspaceCode, snapshot, now = new D
   }
   entry.run = { ...entry.run, ...snapshot, updatedAt: now };
   const finished = !isActiveRun(entry);
-  if (finished) entry.run.finishedAt = now;
+  if (finished) {
+    entry.run.finishedAt = now;
+    const replies = runEntries(task).filter((item) => item.run.reply)
+      .sort((left, right) => String(left.run.finishedAt).localeCompare(String(right.run.finishedAt)));
+    for (const item of replies.slice(0, -MISSION_LIMITS.fullReplies)) item.run.reply = "";
+  }
 
   const agent = db.agents.find((item) => item.id === entry.run.agentId && item.workspaceCode === workspaceCode);
   if (agent) agent.heartbeatAt = now;
@@ -123,7 +146,7 @@ export function applyMissionRun(db, taskId, workspaceCode, snapshot, now = new D
     let reason = "";
     if (active.some((item) => item.run.status === "needs_input")) {
       next = "blocked";
-      reason = "The agent is waiting for an answer in chat";
+      reason = "The agent is waiting for an answer";
     } else if (active.length === 0) {
       next = { completed: "review", failed: "blocked", cancelled: "ready" }[snapshot.status];
       reason = { completed: "The agent finished; check the result", failed: "The run failed", cancelled: "The run was cancelled" }[snapshot.status];
@@ -151,7 +174,88 @@ export function staleMissionRuns(tasks, findJob) {
 
 export function lostMissionRun(task, jobId) {
   const run = runEntries(task).find((entry) => entry.run.jobId === jobId)?.run || { jobId };
-  return { ...run, status: "failed", question: "", error: "The queue no longer has this run, so its result is unknown." };
+  return { ...run, status: "failed", question: "", questionId: "", questionDetails: "", choices: [], error: "The queue no longer has this run, so its result is unknown." };
+}
+
+// Says why a run cannot start from the board, or returns an empty string when it can.
+export function missionRunBlock(task, agent) {
+  if (CLOSED_TASK_STATUSES.has(task.status)) return `This task is ${task.status}. Move it back to ready before starting a run.`;
+  if (runEntries(task).some(isActiveRun)) return "This task already has a run in progress.";
+  if (agent?.status === "paused") return `${agent.name} is paused. Resume it, or assign the task to another agent.`;
+  return "";
+}
+
+// Unattended runs cost money, so a repeat runs at most every 15 minutes.
+export function readMissionRepeat(input) {
+  const kind = String(input?.kind || "").trim().toLowerCase();
+  if (kind === "interval") {
+    const intervalMinutes = Number(input.intervalMinutes);
+    if (!Number.isInteger(intervalMinutes) || intervalMinutes < 15 || intervalMinutes > 30 * 24 * 60) {
+      throw new Error("intervalMinutes must be a whole number from 15 to 43200");
+    }
+    return { kind, intervalMinutes, timeZone: "UTC" };
+  }
+  if (kind === "daily") {
+    const dailyTime = String(input.dailyTime || "");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dailyTime)) throw new Error("dailyTime must use HH:MM");
+    const timeZone = String(input.timeZone || "UTC");
+    if (!isValidTimeZone(timeZone)) throw new Error("timeZone is invalid");
+    return { kind, dailyTime, timeZone };
+  }
+  throw new Error("kind must be interval or daily");
+}
+
+export function describeMissionRepeat(schedule) {
+  if (!schedule) return null;
+  const { kind, intervalMinutes, dailyTime, timeZone, provider, model, toolProfile, instructions } = schedule;
+  return {
+    kind, intervalMinutes, dailyTime, timeZone, provider, model, toolProfile,
+    instructions: instructions || "",
+    enabled: Boolean(schedule.enabled),
+    nextRunAt: schedule.nextRunAt || null,
+    lastRunAt: schedule.lastRunAt || null,
+    lastSkippedAt: schedule.lastSkippedAt || null,
+    lastSkipReason: schedule.lastSkipReason || ""
+  };
+}
+
+// A board run has no chat history, so the message carries what the agent needs to know.
+export function buildMissionRunMessage(task, agent, instructions = "") {
+  const thread = Array.isArray(task.thread) ? task.thread : [];
+  const notes = thread.filter((entry) => NOTE_TYPES.has(entry?.type)).slice(-MISSION_LIMITS.contextNotes)
+    .map((entry) => `- ${entry.type === "blocker" ? "Blocker: " : ""}${entry.text}`).join("\n");
+  const last = runEntries(task).filter((entry) => entry.run.status === "completed").at(-1)?.run;
+  const extra = clip(instructions, MISSION_LIMITS.instructionChars);
+  return [
+    agent ? `You are ${agent.name}, working as ${agent.role || "engineer"}.${agent.description ? ` ${agent.description}` : ""}` : `You are working as ${task.role || "engineer"}.`,
+    `Task: ${task.title}`,
+    task.prompt,
+    notes ? `Notes on this task, oldest first:\n${notes.length > MISSION_LIMITS.contextChars ? `…${notes.slice(1 - MISSION_LIMITS.contextChars)}` : notes}` : "",
+    last ? `Result of the previous run:\n${clip(last.reply || last.summary, MISSION_LIMITS.contextChars)}` : "",
+    extra ? `Instructions for this run:\n${extra}` : ""
+  ].filter(Boolean).join("\n\n");
+}
+
+// Chat compaction cuts the middle out of a message over the limit, which would
+// drop instructions. A long message is sent whole, as several shorter ones.
+export function splitMissionRunMessage(message, maxChars) {
+  const header = (part, total) => `[Task message, part ${part} of ${total}]\n`;
+  if (message.length <= maxChars) return [{ role: "user", content: message }];
+  const room = maxChars - header(999, 999).length;
+  const parts = [];
+  let rest = message;
+  while (rest.length > room) {
+    const window = rest.slice(0, room + 1);
+    const half = room / 2;
+    const breakAt = ["\n\n", "\n", " "].map((mark) => window.lastIndexOf(mark)).find((index) => index > half);
+    let end = breakAt ?? room;
+    // Keep both halves of an emoji or other surrogate pair together.
+    if (/[\uD800-\uDBFF]/.test(rest[end - 1])) end -= 1;
+    parts.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  parts.push(rest);
+  return parts.map((content, index) => ({ role: "user", content: header(index + 1, parts.length) + content }));
 }
 
 export function addMissionNote(task, { type, text, by }, now = new Date().toISOString()) {
@@ -201,13 +305,15 @@ export function summarizeMissionTask(task) {
   };
 }
 
-export function describeMissionTask(task, liveChildren = []) {
+export function describeMissionTask(task, liveChildren = [], findJob = () => null) {
   const thread = (Array.isArray(task.thread) ? task.thread : []).map((entry) => {
     if (entry.type !== "run") return entry;
     const live = liveChildren.filter((child) => child.parentId === entry.run.jobId).map(describeChild);
     const liveIds = new Set(live.map((child) => child.id));
     const children = [...live, ...(entry.run.children || []).filter((child) => !liveIds.has(child.id))];
-    return { ...entry, run: { ...entry.run, children } };
+    // Runs saved before questions kept their choices take them from the live job.
+    const job = entry.run.status === "needs_input" ? findJob(entry.run.jobId) : null;
+    return { ...entry, run: { ...entry.run, ...(job?.question ? describeQuestion(job.question) : {}), children } };
   });
   return { ...summarizeMissionTask(task), thread };
 }

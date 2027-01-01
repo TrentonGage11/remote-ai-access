@@ -136,11 +136,17 @@ import { appendMetricSample, calculateCpuPercent, summarizeRuntimeSample } from 
 import { addTokenUsage, aggregateUsage, estimateUsageCost, normalizeTokenUsage } from "./usage-ledger.js";
 import {
   MISSION_AGENT_STATUSES,
+  MISSION_LIMITS,
   addMissionNote,
   applyMissionRun,
+  buildMissionRunMessage,
+  splitMissionRunMessage,
   describeMissionAgent,
+  describeMissionRepeat,
   describeMissionTask,
   lostMissionRun,
+  missionRunBlock,
+  readMissionRepeat,
   snapshotMissionRun,
   staleMissionRuns,
   summarizeMissionTask,
@@ -1492,6 +1498,69 @@ function trackMissionRun(job) {
   const snapshot = missionRunSnapshot(job);
   mutateMissionControlDb((db) => applyMissionRun(db, job.missionTaskId, job.workspaceCode, snapshot)).catch((error) => {
     console.error(`Failed to track Mission Control run ${job.id} (${status}):`, error?.message || error);
+  });
+}
+
+// Starts an agent run without a chat. The check and the start share one place in
+// the write queue, so two quick clicks cannot start two runs.
+function startMissionRun(req, { workspaceCode, findTask, provider, model, toolProfile, instructions, scheduleId }) {
+  return mutateMissionControlDb((db) => {
+    const task = db.tasks.find(findTask);
+    if (!task) return { status: 404, error: "task not found" };
+    const agent = task.agentId ? db.agents.find((item) => item.id === task.agentId && item.workspaceCode === workspaceCode) : null;
+    const block = missionRunBlock(task, agent);
+    if (block) return { status: 409, error: block };
+    const messages = splitMissionRunMessage(buildMissionRunMessage(task, agent, instructions), chatMessageMaxChars);
+    const runReq = Object.create(req);
+    runReq.body = { provider, model, agentMode: true, toolProfile, autoCompact: true, messages };
+    const job = enqueueChatJob(runReq);
+    job.missionTaskId = task.id;
+    if (scheduleId) Object.assign(job, { scheduleId, gitTouchedPaths: [], gitTouchAll: false });
+    applyMissionRun(db, task.id, workspaceCode, missionRunSnapshot(job));
+    return { task, job };
+  });
+}
+
+function missionScheduleFor(taskId) {
+  return [...agentRecipeScheduleStore.values()].find((schedule) => schedule.missionTaskId === taskId) || null;
+}
+
+async function removeMissionSchedule(taskId) {
+  const schedule = missionScheduleFor(taskId);
+  if (!schedule) return false;
+  if (schedule.timer) clearTimeout(schedule.timer);
+  agentRecipeScheduleStore.delete(schedule.id);
+  await saveAgentRecipeSchedules();
+  return true;
+}
+
+// A repeat that cannot start is skipped, and the schedule keeps going.
+async function runScheduledMissionTask(schedule) {
+  const context = workspaceContextForCode(schedule.workspaceCode);
+  context.ownerSub = schedule.ownerSub || "";
+  await workspaceContextStore.run(context, async () => {
+    const syntheticReq = {
+      headers: { "user-agent": "agent-recipe-scheduler" }, ip: "scheduler",
+      workspace: { code: schedule.workspaceCode }, ownerSub: schedule.ownerSub || ""
+    };
+    const now = new Date().toISOString();
+    const outcome = await startMissionRun(syntheticReq, {
+      ...schedule, scheduleId: schedule.id,
+      // Access to the task was checked when the schedule was saved.
+      findTask: (task) => task.id === schedule.missionTaskId && task.workspaceCode === schedule.workspaceCode
+    });
+    if (outcome.error) {
+      schedule.lastSkippedAt = now;
+      schedule.lastSkipReason = outcome.error;
+      if (outcome.status === 404) schedule.enabled = false;
+    } else {
+      Object.assign(schedule, { lastJobId: outcome.job.id, lastJobStatus: outcome.job.status, lastRunAt: now, lastSkippedAt: null, lastSkipReason: "" });
+      await saveChatJobState();
+    }
+    await appendAuditLog(syntheticReq, outcome.error ? "mission-control-repeat-skip" : "mission-control-run-start", {
+      id: schedule.missionTaskId, scheduleId: schedule.id, jobId: outcome.job?.id || null, reason: outcome.error || undefined,
+      provider: schedule.provider, model: schedule.model, toolProfile: schedule.toolProfile
+    });
   });
 }
 
@@ -2891,7 +2960,7 @@ function resolveScheduledProviderModel(providerValue, modelValue) {
     return { provider, model: resolveCopilotModel(modelValue) };
   }
   if (provider === "openai" && openaiApiKey) return { provider, model: resolveModel(modelValue) };
-  throw new Error(`Provider '${provider}' is not configured for scheduled agents`);
+  throw new Error(`Provider '${provider}' is not configured for agent runs`);
 }
 
 async function finishScheduledAgentRecipeJob(job) {
@@ -2954,7 +3023,13 @@ async function runScheduledAgentRecipe(scheduleId, options = {}) {
     return;
   }
   const previousJob = schedule.lastJobId ? chatJobStore.get(schedule.lastJobId) : null;
-  if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) {
+  if (schedule.missionTaskId) {
+    await runScheduledMissionTask(schedule).catch((error) => {
+      schedule.lastSkippedAt = new Date().toISOString();
+      schedule.lastSkipReason = String(error?.message || error).slice(0, 300);
+      console.error(`Repeating task ${schedule.missionTaskId} could not start:`, error?.message || error);
+    });
+  } else if (previousJob && !["completed", "failed", "cancelled"].includes(previousJob.status)) {
     schedule.lastJobStatus = "overlap-skipped";
   } else {
     const context = workspaceContextForCode(schedule.workspaceCode);
@@ -10355,7 +10430,7 @@ app.get("/api/mission-control", async (req, res) => {
       ok: true,
       workspaceCode,
       goals: db.goals.filter(visible).map(publicMissionControlItem),
-      tasks: tasks.map((task) => publicMissionControlItem(summarizeMissionTask(task))),
+      tasks: tasks.map((task) => ({ ...publicMissionControlItem(summarizeMissionTask(task)), repeat: describeMissionRepeat(missionScheduleFor(task.id)) })),
       agents: db.agents.filter(visible).map((agent) => publicMissionControlItem(describeMissionAgent(agent, tasks, findJob)))
     });
   } catch (error) {
@@ -10402,7 +10477,7 @@ app.post("/api/mission-control/tasks", async (req, res) => {
 function missionTaskResponse(req, task) {
   const workspaceCode = getWorkspaceContext().code;
   const children = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
-  return publicMissionControlItem(describeMissionTask(task, children));
+  return { ...publicMissionControlItem(describeMissionTask(task, children, (id) => chatJobStore.get(id))), repeat: describeMissionRepeat(missionScheduleFor(task.id)) };
 }
 
 app.get("/api/mission-control/tasks/:taskId", async (req, res) => {
@@ -10415,6 +10490,80 @@ app.get("/api/mission-control/tasks/:taskId", async (req, res) => {
     return res.json({ ok: true, task: missionTaskResponse(req, task) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to read task") });
+  }
+});
+
+function readMissionRunSettings(body) {
+  const toolProfile = String(body?.toolProfile || "standard").trim().toLowerCase();
+  if (!["read-only", "standard", "full"].includes(toolProfile)) throw new Error("toolProfile must be read-only, standard, or full");
+  const { provider, model } = resolveScheduledProviderModel(body?.provider, body?.model);
+  if (compatibleProviderConfigs[provider] && !supportsCompatibleAgentModel(provider, model)) {
+    throw new Error(`${model} cannot run agents. Choose another model.`);
+  }
+  return { provider, model, toolProfile };
+}
+
+app.post("/api/mission-control/tasks/:taskId/runs", async (req, res) => {
+  try {
+    const workspaceCode = getWorkspaceContext().code;
+    const { provider, model, toolProfile } = readMissionRunSettings(req.body);
+    const outcome = await startMissionRun(req, {
+      workspaceCode, provider, model, toolProfile,
+      instructions: req.body?.instructions,
+      findTask: (task) => task.id === String(req.params.taskId || "") && missionControlVisible(req, task, workspaceCode)
+    });
+    if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+    await saveChatJobState();
+    await appendAuditLog(req, "mission-control-run-start", { id: outcome.task.id, jobId: outcome.job.id, provider, model, toolProfile });
+    return res.status(202).json({ ok: true, jobId: outcome.job.id, task: missionTaskResponse(req, outcome.task) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to start the run") });
+  }
+});
+
+async function findVisibleMissionTask(req) {
+  const workspaceCode = getWorkspaceContext().code;
+  const db = await readMissionControlDb();
+  return db.tasks.find((task) => task.id === String(req.params.taskId || "") && missionControlVisible(req, task, workspaceCode)) || null;
+}
+
+// A repeating task uses the saved-recipe scheduler, so it survives restarts.
+app.put("/api/mission-control/tasks/:taskId/repeat", async (req, res) => {
+  try {
+    const timing = readMissionRepeat(req.body);
+    const settings = readMissionRunSettings(req.body);
+    const task = await findVisibleMissionTask(req);
+    if (!task) return res.status(404).json({ error: "task not found" });
+    // Changed in place, because a run in progress may still hold this schedule.
+    const schedule = missionScheduleFor(task.id) || {
+      id: `recipe-schedule-${Date.now()}-${randomBytes(4).toString("hex")}`,
+      missionTaskId: task.id, workspaceCode: task.workspaceCode, createdAt: new Date().toISOString(),
+      priority: "normal", autoCheckpoint: false, lastRunAt: null, lastCompletedAt: null, lastJobId: null, lastJobStatus: null, timer: null
+    };
+    Object.assign(schedule, {
+      ...normalizeAgentRecipeSchedule(timing), ...settings,
+      name: task.title.slice(0, 80), prompt: task.prompt,
+      instructions: String(req.body?.instructions || "").trim().slice(0, MISSION_LIMITS.instructionChars),
+      ownerSub: requestOwnerSub(req), enabled: true, lastSkippedAt: null, lastSkipReason: ""
+    });
+    agentRecipeScheduleStore.set(schedule.id, schedule);
+    await saveAgentRecipeSchedules();
+    armAgentRecipeSchedule(schedule);
+    await appendAuditLog(req, "mission-control-repeat-set", { id: task.id, scheduleId: schedule.id, kind: schedule.kind, ...settings });
+    return res.json({ ok: true, task: missionTaskResponse(req, task) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to set the repeat") });
+  }
+});
+
+app.delete("/api/mission-control/tasks/:taskId/repeat", async (req, res) => {
+  try {
+    const task = await findVisibleMissionTask(req);
+    if (!task) return res.status(404).json({ error: "task not found" });
+    if (await removeMissionSchedule(task.id)) await appendAuditLog(req, "mission-control-repeat-stop", { id: task.id });
+    return res.json({ ok: true, task: missionTaskResponse(req, task) });
+  } catch (error) {
+    return res.status(400).json({ error: String(error?.message || "Failed to stop the repeat") });
   }
 });
 
@@ -10504,6 +10653,7 @@ app.delete("/api/mission-control/tasks/:taskId", async (req, res) => {
       const currentIndex = current.tasks.findIndex((task) => task.id === removed.id);
       if (currentIndex >= 0) current.tasks.splice(currentIndex, 1);
     });
+    await removeMissionSchedule(removed.id);
     await appendAuditLog(req, "mission-control-task-delete", { id: removed.id });
     return res.json({ ok: true });
   } catch (error) {
