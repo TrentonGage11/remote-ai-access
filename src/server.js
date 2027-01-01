@@ -4450,7 +4450,8 @@ async function unzipSandboxArchive(archivePath, targetPath) {
       await runUnzip(["-o", "-q", archiveAbs, ...exclusions, "-d", stagingDir], 120000);
     }
 
-    const files = await listUnpackedFiles(stagingDir);
+    const emptyFolders = [];
+    const files = await listUnpackedFiles(stagingDir, { emptyFolders });
     const joinTarget = (rel) => (targetRel ? `${targetRel}/${rel}` : rel);
     const destinations = new Map();
     for (const [index, rel] of files.entries()) {
@@ -4470,6 +4471,23 @@ async function unzipSandboxArchive(archivePath, targetPath) {
       const { absolute } = resolveSandboxPath(joinTarget(rel));
       await fsp.mkdir(path.dirname(absolute), { recursive: true });
       await fsp.copyFile(path.join(stagingDir, rel), resolveSandboxPath(joinTarget(rel)).absolute);
+    }
+    for (const [index, rel] of emptyFolders.entries()) {
+      if (index % 500 === 499) await new Promise((resolve) => setImmediate(resolve));
+      try {
+        // Resolving the path fails too when a parent folder is a file here.
+        const { absolute, rel: folderRel } = resolveSandboxPath(joinTarget(rel));
+        const destination = path.posix.normalize(folderRel);
+        if (MANAGED_GIT_PATHS.includes(destination.split("/")[0])) {
+          skipped.push({ path: rel, reason: "managed by the server" });
+          continue;
+        }
+        await fsp.mkdir(absolute, { recursive: true });
+        if (destination !== path.posix.normalize(joinTarget(rel))) renamed.push({ from: rel, to: destination });
+      } catch (error) {
+        if (!["EEXIST", "ENOTDIR"].includes(error.code)) throw error;
+        skipped.push({ path: rel, reason: "a file is in the way" });
+      }
     }
   } finally {
     await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});

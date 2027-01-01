@@ -102,7 +102,10 @@ test("lists unpacked regular files and refuses links", async (t) => {
     await fsp.mkdir(path.join(root, "dir", "deep"), { recursive: true });
     await fsp.writeFile(path.join(root, "a.txt"), "a");
     await fsp.writeFile(path.join(root, "dir", "deep", "b.txt"), "b");
-    assert.deepEqual(await listUnpackedFiles(root), ["a.txt", "dir/deep/b.txt"]);
+    await fsp.mkdir(path.join(root, "dir", "empty"));
+    const emptyFolders = [];
+    assert.deepEqual(await listUnpackedFiles(root, { emptyFolders }), ["a.txt", "dir/deep/b.txt"]);
+    assert.deepEqual(emptyFolders, ["dir/empty"]);
     try {
       await fsp.symlink(path.join(root, "a.txt"), path.join(root, "dir", "link"));
     } catch {

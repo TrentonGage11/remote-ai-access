@@ -56,13 +56,11 @@ const sameCharacter = (expected, actual) => expected === "?" || expected === act
 const sameSegment = (expected, actual) => matchesItems(expected, actual, "*", sameCharacter);
 const matchesAny = (globs, segments) => globs.some((glob) => matchesItems(glob, segments, "**", sameSegment));
 
-// Turns tsconfig "include" and "exclude" items into path segments; a plain folder means everything below it.
-function readGlobs(directory, list) {
-  return (Array.isArray(list) ? list : []).filter((item) => typeof item === "string").flatMap((item) => {
-    const joined = joinInRoot(directory, item.replace(/^\$\{configDir\}/, "."));
-    if (joined === null) return [];
-    const segments = joined.split("/").filter(Boolean);
-    return [/[.*?]/.test(segments.at(-1) || "") ? segments : [...segments, "**"]];
+// Turns resolved "include" and "exclude" paths into segments; a plain folder means everything below it.
+function readGlobs(items) {
+  return items.filter((item) => item !== null).map((item) => {
+    const segments = item.split("/").filter(Boolean);
+    return /[.*?]/.test(segments.at(-1) || "") ? segments : [...segments, "**"];
   });
 }
 
@@ -84,10 +82,73 @@ function configsFor(project, filePath) {
   return withAliases.length === 1 ? withAliases : [];
 }
 
+// The paths an "extends" value may stand for. Presets from npm packages are not in the map.
+function extendsCandidates(directory, value) {
+  return [value].flat().filter((item) => typeof item === "string" && /^\.\.?(?:\/|$)/.test(item)).map((item) => {
+    const base = joinInRoot(directory, item);
+    return base === null ? [] : [base, `${base}.json`, path.posix.join(base, "tsconfig.json")];
+  });
+}
+
+export function codeMapConfigExtends(config) {
+  if (!/\.json$/.test(config.path) || path.posix.basename(config.path) === "package.json") return [];
+  try { return extendsCandidates(directoryOf(config.path), parseJsonWithComments(config.text)?.extends); } catch { return []; }
+}
+
+// Collects the settings of a config and everything it extends, each with the folder it was written in.
+function effectiveSettings(configPath, typescript, memo = new Map()) {
+  if (memo.has(configPath)) return memo.get(configPath);
+  memo.set(configPath, {});
+  const { settings, directory } = typescript.get(configPath);
+  const result = {};
+  for (const candidates of extendsCandidates(directory, settings.extends)) {
+    const target = candidates.find((item) => typescript.has(item));
+    if (target) Object.assign(result, effectiveSettings(target, typescript, memo));
+  }
+  const compiler = settings.compilerOptions && typeof settings.compilerOptions === "object" ? settings.compilerOptions : {};
+  if (typeof compiler.baseUrl === "string") result.baseUrl = { value: compiler.baseUrl, directory };
+  if (compiler.paths && typeof compiler.paths === "object") result.paths = { value: compiler.paths, directory };
+  for (const key of ["files", "include", "exclude"]) if (Array.isArray(settings[key])) {
+    result[key] = { value: settings[key].filter((item) => typeof item === "string"), directory };
+  }
+  memo.set(configPath, result);
+  return result;
+}
+
+const CONFIG_DIRECTORY = /^\$\{configDir\}/;
+
+function readProject(directory, { baseUrl, paths, files, include, exclude }) {
+  // "${configDir}" is the folder of the project, also when an extended config uses it.
+  const resolveFrom = (folder, item) => (CONFIG_DIRECTORY.test(item) ? joinInRoot(directory, item.replace(CONFIG_DIRECTORY, ".")) : joinInRoot(folder, item));
+  const globs = (setting) => readGlobs((setting?.value || []).map((item) => resolveFrom(setting.directory, item)));
+  const project = {
+    files: new Set((files?.value || []).map((item) => resolveFrom(files.directory, item))),
+    include: files?.value.length || include ? globs(include) : null,
+    exclude: globs(exclude),
+    scope: null
+  };
+  const base = baseUrl ? resolveFrom(baseUrl.directory, baseUrl.value) : null;
+  const patterns = [];
+  for (const [pattern, targets] of Object.entries(paths?.value || {})) {
+    if (!Array.isArray(targets)) continue;
+    const [prefix, suffix] = pattern.split("*");
+    patterns.push({
+      prefix, suffix: suffix || "", wildcard: pattern.includes("*"),
+      targets: targets.filter((item) => typeof item === "string")
+        .map((item) => (baseUrl && base === null && !CONFIG_DIRECTORY.test(item) ? null : resolveFrom(base ?? paths.directory, item)))
+        .filter((item) => item !== null)
+    });
+  }
+  patterns.sort((left, right) => Number(left.wildcard) - Number(right.wildcard) || right.prefix.length - left.prefix.length);
+  if (patterns.length || base !== null) project.scope = { base, patterns };
+  return project;
+}
+
 function readConfigs(configs) {
   const goModules = [];
   const aliases = new Map();
   const packageMains = new Map();
+  const typescript = new Map();
   for (const config of configs) {
     const directory = directoryOf(config.path);
     if (path.posix.basename(config.path) === "go.mod") {
@@ -103,31 +164,13 @@ function readConfigs(configs) {
       if (main) packageMains.set(directory, main);
       continue;
     }
-    const files = (Array.isArray(settings.files) ? settings.files : []).filter((item) => typeof item === "string");
-    const project = {
-      // A config ends its project, so parent aliases do not apply unless it extends a file above it.
-      inherits: [settings.extends].flat().some((item) => typeof item === "string" && item.startsWith("../")),
-      files: new Set(files.map((item) => joinInRoot(directory, item))),
-      include: files.length || Array.isArray(settings.include) ? readGlobs(directory, settings.include) : null,
-      exclude: readGlobs(directory, settings.exclude),
-      scope: null
-    };
+    typescript.set(config.path, { settings, directory, extendedOnly: config.extendedOnly === true });
+  }
+  for (const [configPath, { directory, extendedOnly }] of typescript) {
+    // A file reached only through "extends" describes no project of its own.
+    if (extendedOnly) continue;
     if (!aliases.has(directory)) aliases.set(directory, []);
-    aliases.get(directory).push(project);
-    const compiler = settings.compilerOptions;
-    if (!compiler || typeof compiler !== "object") continue;
-    const hasBaseUrl = typeof compiler.baseUrl === "string";
-    const base = joinInRoot(directory, hasBaseUrl ? compiler.baseUrl : ".");
-    if (base === null) continue;
-    const patterns = [];
-    for (const [pattern, targets] of Object.entries(compiler.paths && typeof compiler.paths === "object" ? compiler.paths : {})) {
-      if (!Array.isArray(targets)) continue;
-      const [prefix, suffix] = pattern.split("*");
-      patterns.push({ prefix, suffix: suffix || "", wildcard: pattern.includes("*"), targets: targets.filter((item) => typeof item === "string") });
-    }
-    patterns.sort((left, right) => Number(left.wildcard) - Number(right.wildcard) || right.prefix.length - left.prefix.length);
-    if (!patterns.length && !hasBaseUrl) continue;
-    project.scope = { base, patterns, hasBaseUrl };
+    aliases.get(directory).push(readProject(directory, effectiveSettings(configPath, typescript)));
   }
   goModules.sort((left, right) => right.name.length - left.name.length);
   return { goModules, aliases, packageMains };
@@ -173,7 +216,7 @@ function resolveJs(source, filePath, context) {
     if (!project.length) continue;
     for (const { scope } of project) {
       if (!scope) continue;
-      const { base, patterns, hasBaseUrl } = scope;
+      const { base, patterns } = scope;
       for (const pattern of patterns) {
         const matches = pattern.wildcard
           ? specifier.length >= pattern.prefix.length + pattern.suffix.length && specifier.startsWith(pattern.prefix) && specifier.endsWith(pattern.suffix)
@@ -181,16 +224,17 @@ function resolveJs(source, filePath, context) {
         if (!matches) continue;
         const captured = pattern.wildcard ? specifier.slice(pattern.prefix.length, specifier.length - pattern.suffix.length) : "";
         for (const target of pattern.targets) {
-          const found = resolveJsPath(joinInRoot(base, target.replace("*", () => captured)), context, order);
+          const found = resolveJsPath(joinInRoot(target.replace("*", () => captured)), context, order);
           if (found) return [found];
         }
       }
-      if (hasBaseUrl) {
+      if (base !== null) {
         const found = resolveJsPath(joinInRoot(base, specifier), context, order);
         if (found) return [found];
       }
     }
-    if (!project.some((config) => config.inherits)) break;
+    // The nearest project decides; what it takes from others is already in its own settings.
+    break;
   }
   return [];
 }
@@ -208,17 +252,18 @@ function resolvePython(source, filePath, imports, context) {
   const [, dots, moduleName] = source.match(/^(\.*)(.*)$/);
   const modulePath = moduleName.split(".").filter(Boolean).join("/");
   const directory = directoryOf(filePath);
-  let bases;
+  let roots;
   if (dots) {
-    bases = [joinInRoot(directory, "../".repeat(dots.length - 1), modulePath)];
+    roots = [joinInRoot(directory, "../".repeat(dots.length - 1))];
   } else {
     if (!modulePath) return [];
     // An absolute import never starts inside a package, so skip package folders.
-    const roots = ancestorsOf(directory).filter((item) => !paths.has(path.posix.join(item, "__init__.py")));
-    bases = [...new Set([...roots, ...roots.map((item) => path.posix.join(item, "src"))])].map((item) => joinInRoot(item, modulePath));
+    const folders = ancestorsOf(directory).filter((item) => !paths.has(path.posix.join(item, "__init__.py")));
+    roots = [...new Set([...folders, ...folders.map((item) => path.posix.join(item, "src"))])];
   }
-  for (const base of bases) {
-    if (base === null) continue;
+  for (const root of roots) {
+    if (root === null) continue;
+    const base = joinInRoot(root, modulePath);
     const own = pythonModule(base, paths);
     const targets = new Set();
     for (const item of imports) {
@@ -229,7 +274,13 @@ function resolvePython(source, filePath, imports, context) {
         if (target) targets.add(target);
       }
     }
-    if (targets.size) return [...targets];
+    if (!targets.size) continue;
+    // Importing a module also runs the __init__.py of every package on the way to it.
+    for (let folder = base; folder !== root && folder; folder = directoryOf(folder)) {
+      const initializer = path.posix.join(folder, "__init__.py");
+      if (paths.has(initializer)) targets.add(initializer);
+    }
+    return [...targets];
   }
   return [];
 }

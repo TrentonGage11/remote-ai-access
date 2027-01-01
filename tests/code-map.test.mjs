@@ -135,10 +135,10 @@ test("code map resolves Python packages, submodules and relative imports", async
     "svc/app/models.py": "import types\nfrom . import (\n    views,  # the pages\n    VERSION,\n)\n",
     "svc/app/views.py": "from ..app.models import \\\n    Thing\nfrom .... import escape\n"
   });
-  assert.deepEqual(file("svc/manage.py").linksTo, ["svc/app/models.py"]);
+  assert.deepEqual(file("svc/manage.py").linksTo, ["svc/app/__init__.py", "svc/app/models.py"]);
   // "import types" inside a package is the standard library, not the sibling file.
   assert.deepEqual(file("svc/app/models.py").linksTo, ["svc/app/__init__.py", "svc/app/views.py"]);
-  assert.deepEqual(file("svc/app/views.py").linksTo, ["svc/app/models.py"]);
+  assert.deepEqual(file("svc/app/views.py").linksTo, ["svc/app/__init__.py", "svc/app/models.py"]);
   assert.deepEqual(file("svc/app/models.py").usedBy, ["svc/app/views.py", "svc/manage.py"]);
 });
 
@@ -271,4 +271,34 @@ test("code map keeps sibling TypeScript configs apart", async () => {
   for (const outside of ["tools/run.ts", "server/old/main.ts", "other/main.ts"]) assert.deepEqual(file(outside).linksTo, []);
   assert.deepEqual(file("app/src/main.ts").linksTo, ["app/src/util.ts"]);
   assert.deepEqual(file("one/tests/main.ts").linksTo, ["one/src/util.ts"]);
+});
+
+test("code map links Python imports to the package initializers they run", async () => {
+  const { file } = await mapOf({
+    "one.py": "import pkg.deep.sub\n", "two.py": "from pkg import top\n",
+    "pkg/__init__.py": "", "pkg/top.py": "from .deep import sub\n", "pkg/deep/__init__.py": "", "pkg/deep/sub.py": "from ..top import x\n"
+  });
+  assert.deepEqual(file("one.py").linksTo, ["pkg/__init__.py", "pkg/deep/__init__.py", "pkg/deep/sub.py"]);
+  assert.deepEqual(file("two.py").linksTo, ["pkg/__init__.py", "pkg/top.py"]);
+  assert.deepEqual(file("pkg/top.py").linksTo, ["pkg/deep/__init__.py", "pkg/deep/sub.py"]);
+  assert.deepEqual(file("pkg/deep/sub.py").linksTo, ["pkg/top.py"]);
+});
+
+test("code map follows the configs that a TypeScript config extends", async () => {
+  const alias = 'import util from "@/util";\n';
+  const paths = (target) => ({ paths: { "@/*": [target] } });
+  const json = JSON.stringify;
+  const { file } = await mapOf({
+    "configs/tsconfig.base.json": json({ compilerOptions: { baseUrl: "..", ...paths("shared/*") } }),
+    "configs/own-folder.json": json({ compilerOptions: paths("${configDir}/src/*") }),
+    "shared/util.ts": "",
+    "app/tsconfig.json": json({ extends: "../configs/tsconfig.base.json" }), "app/main.ts": `${alias}import again from "shared/util";\n`,
+    "lib/tsconfig.json": json({ extends: ["../configs/tsconfig.base", "../configs/own-folder"] }), "lib/main.ts": alias, "lib/src/util.ts": "",
+    "over/tsconfig.json": json({ extends: "../configs/tsconfig.base.json", compilerOptions: { baseUrl: ".", ...paths("mine/*") } }), "over/main.ts": alias, "over/mine/util.ts": "",
+    "loop/tsconfig.json": json({ extends: "./tsconfig.b.json", compilerOptions: paths("./*") }), "loop/tsconfig.b.json": json({ extends: "./tsconfig.json" }), "loop/main.ts": alias, "loop/util.ts": ""
+  });
+  assert.deepEqual(file("app/main.ts").linksTo, ["shared/util.ts"]);
+  assert.deepEqual(file("lib/main.ts").linksTo, ["lib/src/util.ts"]);
+  assert.deepEqual(file("over/main.ts").linksTo, ["over/mine/util.ts"]);
+  assert.deepEqual(file("loop/main.ts").linksTo, ["loop/util.ts"]);
 });
