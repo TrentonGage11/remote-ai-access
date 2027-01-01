@@ -81,6 +81,13 @@ test("checks archive entry names before unpacking", async () => {
   assert.equal(zipinfoLineIsSymbolicLink("drwxr-xr-x  3.0 unx        0 bx stor 24-Jan-01 00:00 dir/"), false);
 });
 
+test("warns about an archive that import would refuse", async () => {
+  const { ARCHIVE_ENTRY_LIMIT, archiveEntryLimitWarning } = await import("../src/input-guards.js");
+  assert.equal(archiveEntryLimitWarning(ARCHIVE_ENTRY_LIMIT), "");
+  assert.equal(archiveEntryLimitWarning(NaN), "");
+  assert.match(archiveEntryLimitWarning(ARCHIVE_ENTRY_LIMIT + 1), /cannot restore this ZIP/);
+});
+
 test("reads link names from a listing and matches them literally", async () => {
   const { unzipLiteralPattern, zipinfoLineEntryName } = await import("../src/input-guards.js");
   assert.equal(zipinfoLineEntryName("lrwxrwxrwx  3.0 unx       11 bx stor 24-Jan-01 00:00 dir/a  link"), "dir/a  link");

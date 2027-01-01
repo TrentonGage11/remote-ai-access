@@ -2308,6 +2308,7 @@ async function downloadActiveFile(path, onProgress) {
   link.click();
   link.remove();
   URL.revokeObjectURL(objectUrl);
+  return { warning: response.headers.get("x-archive-warning") || "" };
 }
 
 function normalizeRelativePath(value) {
@@ -3471,7 +3472,7 @@ downloadBtnEl.addEventListener("click", async () => {
     downloadBtnEl.disabled = true;
     downloadBtnEl.textContent = "Downloading…";
     setDownloadProgress({ message: "Preparing download…" });
-    await downloadActiveFile(selectedPath, (loaded, total) => {
+    const { warning } = await downloadActiveFile(selectedPath, (loaded, total) => {
       const hasTotal = total > 0;
       const percent = hasTotal ? Math.min(100, Math.round((loaded / total) * 100)) : null;
       setDownloadProgress({
@@ -3482,8 +3483,8 @@ downloadBtnEl.addEventListener("click", async () => {
           : `${formatByteSize(loaded)} received`
       });
     });
-    setDownloadProgress({ message: "Download complete", loaded: 1, total: 1 });
-    setStatus(`Downloaded ${selectedPath}`);
+    setDownloadProgress({ message: warning ? "Downloaded, but too large for RAiA to import" : "Download complete", loaded: 1, total: 1 });
+    setStatus(warning ? `Downloaded ${selectedPath}. ${warning}` : `Downloaded ${selectedPath}`);
   } catch (error) {
     setDownloadProgress({ message: "Download failed" });
     setStatus(`Error: ${error.message}`);

@@ -24,6 +24,7 @@ import {
   assertGitBranchName,
   assertGitRemoteName,
   assertGitRevision,
+  archiveEntryLimitWarning,
   assertSafeArchiveEntryNames,
   decodeCookieValue,
   listProjectTestFiles,
@@ -4245,6 +4246,16 @@ async function writeWorkspaceZip(archive, cwd, target, timeout, otherExclusions 
   await execFileAsync("zip", args, { cwd, timeout });
 }
 
+/** Says when the finished archive is too large for import; "" if it can't tell. */
+async function workspaceZipWarning(archive) {
+  try {
+    const { stdout } = await execFileAsync("unzip", ["-Z", "-h", archive], { timeout: 60000 });
+    return archiveEntryLimitWarning(Number(/number of entries: (\d+)/.exec(stdout)?.[1]));
+  } catch {
+    return "";
+  }
+}
+
 async function zipSandboxPath(sourcePath, archivePath) {
   const { absolute: sourceAbs, rel: sourceRel } = resolveSandboxPath(sourcePath || "");
   const sourceStat = await fsp.stat(sourceAbs);
@@ -4262,10 +4273,12 @@ async function zipSandboxPath(sourcePath, archivePath) {
     : [];
   const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-workspace-export-"));
   const tempArchive = path.join(tempDir, "export.zip");
+  let warning = "";
   try {
     try {
       // Start fresh so entries from an earlier export cannot survive zip's update mode.
       await writeWorkspaceZip(tempArchive, cwd, includeTarget, 120000, archiveExclusions);
+      warning = await workspaceZipWarning(tempArchive);
     } catch (error) {
       throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
     }
@@ -4285,7 +4298,7 @@ async function zipSandboxPath(sourcePath, archivePath) {
   }
 
   await commitSandboxSnapshot(`zip ${sourceRel || "."} -> ${archiveRel}`);
-  return { ok: true, sourcePath: sourceRel, archivePath: archiveRel };
+  return { ok: true, sourcePath: sourceRel, archivePath: archiveRel, ...(warning ? { warning } : {}) };
 }
 
 function makeDownloadArchiveName(sourceRel) {
@@ -4301,7 +4314,7 @@ async function createDirectoryDownloadZip(sourceAbs, sourceRel) {
   const includeTarget = sourceRel ? `./${path.basename(sourceAbs)}` : ".";
   try {
     await writeWorkspaceZip(zipPath, cwd, includeTarget, 300000);
-    return { zipPath, zipName, tempDir };
+    return { zipPath, zipName, tempDir, warning: await workspaceZipWarning(zipPath) };
   } catch (error) {
     await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
@@ -4343,7 +4356,9 @@ async function unzipSandboxArchive(archivePath, targetPath) {
     const files = await listUnpackedFiles(stagingDir);
     const joinTarget = (rel) => (targetRel ? `${targetRel}/${rel}` : rel);
     const destinations = new Map();
-    for (const rel of files) {
+    for (const [index, rel] of files.entries()) {
+      // Path checks are synchronous: let other requests in between.
+      if (index % 500 === 499) await new Promise((resolve) => setImmediate(resolve));
       const destination = path.posix.normalize(resolveSandboxPath(joinTarget(rel)).rel);
       if (MANAGED_GIT_PATHS.includes(destination.split("/")[0])) {
         skipped.push({ path: rel, reason: "managed by the server" });
@@ -11769,7 +11784,8 @@ app.get("/api/files/download", async (req, res) => {
     const { absolute, rel } = resolveSandboxPath(req.query.path || "");
     const stat = await fsp.stat(absolute);
     if (stat.isDirectory()) {
-      const { zipPath, zipName, tempDir } = await createDirectoryDownloadZip(absolute, rel);
+      const { zipPath, zipName, tempDir, warning } = await createDirectoryDownloadZip(absolute, rel);
+      if (warning) res.setHeader("X-Archive-Warning", warning);
       await appendAuditLog(req, "download-directory", { path: rel || ".", archive: zipName });
       return res.download(zipPath, zipName, async (error) => {
         await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});

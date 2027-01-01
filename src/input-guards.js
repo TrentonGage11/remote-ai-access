@@ -78,7 +78,14 @@ export function assertGitRevision(value, label = "ref") {
   return revision;
 }
 
-const ARCHIVE_ENTRY_LIMIT = 20000;
+// Import lists, unpacks and copies every entry, so the count stays bounded.
+export const ARCHIVE_ENTRY_LIMIT = 100000;
+
+/** Text for whoever made an archive that import would refuse, or "". */
+export function archiveEntryLimitWarning(count, { limit = ARCHIVE_ENTRY_LIMIT } = {}) {
+  if (!(count > limit)) return "";
+  return `This ZIP has ${count} files and folders. RAiA can import at most ${limit}, so it cannot restore this ZIP. Export smaller folders one at a time instead.`;
+}
 
 /**
  * Checks the entry names of an archive before it is unpacked and returns them
