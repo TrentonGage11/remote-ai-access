@@ -43,6 +43,14 @@ test("a backup matches its entries whatever their label or text looks like", asy
   assert.ok(planContextImport(entries, notes).every((item) => item.action === "same"));
 });
 
+test("a full scope of the largest entries can be imported again", async () => {
+  const entries = Array.from({ length: 60 }, (_, index) => entry(`${index} ${"x".repeat(90_000)}`, "a".repeat(109_000)));
+  assert.ok(entries.every(canExportContext));
+  const { notes, skipped } = await readContextFiles([asFile("context.zip", buildContextBundle(entries, "all chats"))]);
+  assert.deepEqual(skipped, []);
+  assert.ok(notes.length === 60 && planContextImport(entries, notes).every((item) => item.action === "same"));
+});
+
 test("only exports notes that can be imported again", async () => {
   const content = "abcdefgh\n".repeat(20_000);
   assert.equal(canExportContext(entry("Long", content)), true);

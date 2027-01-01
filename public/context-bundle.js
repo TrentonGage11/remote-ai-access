@@ -2,7 +2,8 @@
 // Spec: https://github.com/open-knowledge-format/open-knowledge-format (v0.3)
 
 export const CONTEXT_FILE_MAX_BYTES = 200_000;
-export const CONTEXT_ARCHIVE_MAX_BYTES = 10 * 1024 * 1024;
+// Leaves room for a full scope: 60 entries of the largest size are about 12 MB.
+export const CONTEXT_ARCHIVE_MAX_BYTES = 25 * 1024 * 1024;
 const MAX_ARCHIVE_FILES = 2_000;
 const MAX_NOTES = 500;
 const encoder = new TextEncoder();
@@ -209,7 +210,7 @@ export function buildContextBundle(entries, scopeLabel, date = new Date()) {
     used.add(name);
     return { path: `${name}.md`, label: entry.label, text: noteText(entry) };
   });
-  const list = notes.map((note) => `* [${note.label.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&")}](${encodeURI(note.path)})`);
+  const list = notes.map((note) => `* [${note.label.replace(/\s+/g, " ").slice(0, 200).replace(/[\\[\]]/g, "\\$&")}](${encodeURI(note.path)})`);
   const index = [
     "---", 'okf_version: "0.3"', 'title: "RAiA chat context"',
     `description: ${JSON.stringify(`Context notes from RAiA (${scopeLabel}), exported ${date.toISOString().slice(0, 10)}.`)}`,
@@ -227,7 +228,7 @@ export async function readContextFiles(files) {
       const note = parseContextNote(file.name, await file.text());
       if (note) notes.push(note); else skipped.push({ path: file.name, reason: "no note content" });
     } else if (/\.zip$/i.test(file.name)) {
-      if (file.size > CONTEXT_ARCHIVE_MAX_BYTES) { skipped.push({ path: file.name, reason: "larger than 10 MB" }); continue; }
+      if (file.size > CONTEXT_ARCHIVE_MAX_BYTES) { skipped.push({ path: file.name, reason: "larger than 25 MB" }); continue; }
       const archive = await readZip(await file.arrayBuffer());
       skipped.push(...archive.skipped);
       for (const item of archive.files) {
