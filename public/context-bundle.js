@@ -201,16 +201,19 @@ export function canExportContext(entry) {
   return Boolean(entry.content.trim()) && encoder.encode(noteText(entry)).length <= CONTEXT_FILE_MAX_BYTES;
 }
 
+// Counts whole characters, because half of an emoji or rare letter cannot be encoded in a link.
+const shorten = (text, length) => [...text].slice(0, length).join("");
+
 export function buildContextBundle(entries, scopeLabel, date = new Date()) {
   const used = new Set(["index", "log"]);
   const notes = entries.map((entry) => {
-    const base = entry.label.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "note";
+    const base = shorten(entry.label.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, ""), 60) || "note";
     let name = base;
     for (let suffix = 2; used.has(name); suffix += 1) name = `${base}-${suffix}`;
     used.add(name);
     return { path: `${name}.md`, label: entry.label, text: noteText(entry) };
   });
-  const list = notes.map((note) => `* [${note.label.replace(/\s+/g, " ").slice(0, 200).replace(/[\\[\]]/g, "\\$&")}](${encodeURI(note.path)})`);
+  const list = notes.map((note) => `* [${shorten(note.label.replace(/\s+/g, " "), 200).replace(/[\\[\]]/g, "\\$&")}](${encodeURI(note.path)})`);
   const index = [
     "---", 'okf_version: "0.3"', 'title: "RAiA chat context"',
     `description: ${JSON.stringify(`Context notes from RAiA (${scopeLabel}), exported ${date.toISOString().slice(0, 10)}.`)}`,

@@ -34,7 +34,7 @@ test("exported context comes back exactly the same", async () => {
 
 test("a backup matches its entries whatever their label or text looks like", async () => {
   const entries = [
-    entry("Build  steps", "a"), entry("x".repeat(300), "b"), entry("one\ttwo\u2028three\nfour", "c"),
+    entry("Build  steps", "a"), entry(`${"a".repeat(59)}𠮷`, "rare letter"), entry(`${"b".repeat(199)}🙂`, "emoji"), entry("x".repeat(300), "b"), entry("one\ttwo\u2028three\nfour", "c"),
     entry("Windows", "a\r\nb\r\n"), entry("Shortened", "a\nb", { disabledLines: [7, 1, 0] })
   ];
   const { notes } = await readContextFiles([asFile("context.zip", buildContextBundle(entries, "all chats"))]);
