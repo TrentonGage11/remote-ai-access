@@ -1907,7 +1907,10 @@ bundleExportBtnEl?.addEventListener("click", async () => {
     URL.revokeObjectURL(link.href);
     const metadata = data.metadata ? ` plus ${data.metadata.snapshots} snapshots, ${data.metadata.recipes} recipes, and ${data.metadata.audit} audit entries` : "";
     const history = data.metadata?.gitHistory ? " Git history is included." : data.metadata?.gitHistoryReason ? ` Git history was left out: ${data.metadata.gitHistoryReason}.` : "";
-    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history} Keep the password safe.`;
+    const leftOut = data.skippedCount
+      ? ` Left out ${data.skippedCount} item(s) that a bundle cannot hold: ${data.skipped.slice(0, 5).map((item) => `${item.path} (${item.reason})`).join(", ")}${data.skippedCount > 5 ? ", and more" : ""}.`
+      : "";
+    bundleStatusEl.textContent = `Exported ${data.count} files (${formatByteSize(data.bytes)})${metadata}.${history}${leftOut} Keep the password safe.`;
   } catch (error) {
     bundleStatusEl.textContent = `Bundle export error: ${error.message}`;
   }
@@ -2375,6 +2378,7 @@ async function downloadActiveFile(path, onProgress) {
   link.click();
   link.remove();
   URL.revokeObjectURL(objectUrl);
+  return { warning: response.headers.get("x-archive-warning") || "" };
 }
 
 function normalizeRelativePath(value) {
@@ -3540,7 +3544,7 @@ downloadBtnEl.addEventListener("click", async () => {
     downloadBtnEl.disabled = true;
     downloadBtnEl.textContent = "Downloading…";
     setDownloadProgress({ message: "Preparing download…" });
-    await downloadActiveFile(selectedPath, (loaded, total) => {
+    const { warning } = await downloadActiveFile(selectedPath, (loaded, total) => {
       const hasTotal = total > 0;
       const percent = hasTotal ? Math.min(100, Math.round((loaded / total) * 100)) : null;
       setDownloadProgress({
@@ -3551,8 +3555,8 @@ downloadBtnEl.addEventListener("click", async () => {
           : `${formatByteSize(loaded)} received`
       });
     });
-    setDownloadProgress({ message: "Download complete", loaded: 1, total: 1 });
-    setStatus(`Downloaded ${selectedPath}`);
+    setDownloadProgress({ message: warning ? "Downloaded, but too large for RAiA to import" : "Download complete", loaded: 1, total: 1 });
+    setStatus(warning ? `Downloaded ${selectedPath}. ${warning}` : `Downloaded ${selectedPath}`);
   } catch (error) {
     setDownloadProgress({ message: "Download failed" });
     setStatus(`Error: ${error.message}`);

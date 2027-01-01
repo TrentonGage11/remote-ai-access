@@ -100,6 +100,7 @@ Status: deployed; portable Git-history import is opt-in and bounded
 - Git snapshot references remain previewable; an opt-in Git bundle can import history as remote refs without replacing `.git`
 - Bundle payloads, including Git history, are capped at 25 MiB and 500 files with a bundle-only 48 MiB JSON request ceiling
 - Hardening (not deployed yet): history is checked and imported before any file is written, a failed restore removes it again, and importing the same bundle twice makes no second copy
+- Round trips are tested with the running app (`tests/workspace-export.test.mjs`): executable files stay executable, and links or names that a bundle cannot hold are listed instead of stopping the export
 
 ## Follow-up Features
 
