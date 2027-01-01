@@ -144,6 +144,22 @@ test("workspace export and import round trips", { skip, timeout: 90_000 }, async
     assert.ok(!tracked.includes("debug.log"));
   });
 
+  await t.test("a repeating board task is not exported as a recipe", async () => {
+    await createWorkspace("repeat", { "a.txt": "a" });
+    const created = await request("repeat", "/api/mission-control/tasks", { title: "Weekly check", prompt: "Look around" });
+    const { task } = JSON.parse(created.data.toString("utf8"));
+    const response = await fetch(`${origin}/api/mission-control/tasks/${task.id}/repeat`, {
+      method: "PUT",
+      headers: { "x-api-key": "test-key", Origin: origin, "Content-Type": "application/json", "x-workspace-code": "repeat" },
+      body: JSON.stringify({ kind: "daily", dailyTime: "09:00", timeZone: "UTC", provider: "google", model: "gemini-2.5-flash" })
+    });
+    const saved = await response.json();
+    assert.equal(response.status, 200, saved.error);
+    assert.ok(saved.task.repeat);
+    const exported = await api("repeat", "/api/files/bundles/export", { password, includeMetadata: true });
+    assert.equal(exported.metadata.recipes, 0);
+  });
+
   await t.test("overlapping selections hold each file once", async () => {
     await createWorkspace("overlap", { "src/a.txt": "a" });
     const exported = await api("overlap", "/api/files/bundles/export", { password, paths: ["src", "src/a.txt", "./src"] });
