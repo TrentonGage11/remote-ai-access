@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import {
   MISSION_LIMITS,
   addMissionNote,
+  buildMissionRunMessage,
   applyMissionRun,
   describeMissionAgent,
   describeMissionTask,
   lostMissionRun,
+  missionRunBlock,
   snapshotMissionRun,
   staleMissionRuns,
   summarizeMissionTask,
@@ -179,4 +181,56 @@ test("the task link survives a restart", () => {
   const [restored] = restoreChatJobState(JSON.parse(JSON.stringify(saved))).jobs;
   assert.equal(restored.missionTaskId, "task-1");
   assert.equal(restored.status, "failed");
+});
+
+test("a board run starts only on an open task with no live run and an agent that is not paused", () => {
+  const db = makeDb();
+  const [task] = db.tasks;
+  assert.equal(missionRunBlock(task, db.agents[0]), "");
+  assert.match(missionRunBlock(task, { name: "Ada", status: "paused" }), /Ada is paused/);
+  run(db, "running");
+  assert.match(missionRunBlock(task, db.agents[0]), /already has a run/);
+  assert.match(missionRunBlock({ status: "completed" }, null), /is completed/);
+});
+
+test("a board run message carries the role, prompt, notes, last result and instructions", () => {
+  const db = makeDb();
+  const [task] = db.tasks;
+  assert.equal(buildMissionRunMessage(task, { name: "Ada", role: "engineer", description: "Owns parsing." }), "You are Ada, working as engineer. Owns parsing.\n\nTask: Fix the parser\n\nFix it");
+  addMissionNote(task, { text: "Use strict mode" }, AT);
+  run(db, "running");
+  run(db, "completed", { result: { reply: `Start ${"x".repeat(1000)} end` } });
+  const message = buildMissionRunMessage(task, null, "Only the lexer");
+  assert.match(message, /^You are working as engineer\./);
+  assert.match(message, /- Use strict mode/);
+  assert.match(message, /Result of the previous run:\nStart x+ end/);
+  assert.match(message, /Instructions for this run:\nOnly the lexer$/);
+});
+
+test("long notes keep their newest part in a board run message", () => {
+  const [task] = makeDb().tasks;
+  for (const text of ["a".repeat(3900), "b".repeat(3900), "newest"]) addMissionNote(task, { text }, AT);
+  const message = buildMissionRunMessage(task, null);
+  assert.ok(message.length < MISSION_LIMITS.contextChars + 300);
+  assert.match(message, /newest/);
+});
+
+test("only the newest full results are kept", () => {
+  const db = makeDb();
+  for (let index = 0; index < MISSION_LIMITS.fullReplies + 2; index += 1) {
+    const at = new Date(Date.parse(AT) + index * 1000).toISOString();
+    run(db, "running", { id: `job-${index}` }, at);
+    run(db, "completed", { id: `job-${index}`, result: { reply: `reply ${index}` } }, at);
+  }
+  assert.deepEqual(runsOf(db).map((entry) => entry.run.reply), ["", "", "reply 2", "reply 3", "reply 4"]);
+  assert.equal(runsOf(db)[0].run.summary, "reply 0");
+});
+
+test("a question keeps what is needed to answer it, and clears once answered", () => {
+  const db = makeDb();
+  run(db, "needs_input", { question: { id: "q-1", prompt: "Which?", details: "Pick one", choices: ["a", "b"] } });
+  const record = () => runsOf(db)[0].run;
+  assert.deepEqual([record().questionId, record().questionDetails, record().choices], ["q-1", "Pick one", ["a", "b"]]);
+  run(db, "queued");
+  assert.deepEqual([record().questionId, record().questionDetails, record().choices], ["", "", []]);
 });

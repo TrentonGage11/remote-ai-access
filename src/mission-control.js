@@ -11,6 +11,13 @@ export const MISSION_LIMITS = {
   threadEntries: 200,
   noteChars: 4000,
   summaryChars: 600,
+  questionChars: 2000,
+  // Board runs have no chat, so the newest results are kept in full.
+  replyChars: 12_000,
+  fullReplies: 3,
+  instructionChars: 4000,
+  contextNotes: 10,
+  contextChars: 4000,
   files: 30,
   children: 12,
   quietAfterMs: 10 * 60 * 1000
@@ -88,8 +95,12 @@ export function snapshotMissionRun(job, children = []) {
     totalTokens: usage ? usage.totalTokens : 0,
     files: (Array.isArray(job.gitTouchedPaths) ? job.gitTouchedPaths : []).slice(0, MISSION_LIMITS.files).map(String),
     mayHaveChangedMore: Boolean(job.gitTouchAll) || (job.gitTouchedPaths?.length || 0) > MISSION_LIMITS.files,
-    question: status === "needs_input" ? clip(job.question?.prompt, MISSION_LIMITS.summaryChars) : "",
+    question: status === "needs_input" ? clip(job.question?.prompt, MISSION_LIMITS.questionChars) : "",
+    questionId: status === "needs_input" ? String(job.question?.id || "") : "",
+    questionDetails: status === "needs_input" ? clip(job.question?.details, MISSION_LIMITS.questionChars) : "",
+    choices: status === "needs_input" && Array.isArray(job.question?.choices) ? job.question.choices.map(String) : [],
     summary: status === "completed" ? clip(job.result?.reply, MISSION_LIMITS.summaryChars) : "",
+    reply: status === "completed" ? clip(job.result?.reply, MISSION_LIMITS.replyChars) : "",
     error: ["failed", "cancelled"].includes(status) ? clip(job.error?.message, MISSION_LIMITS.summaryChars) : "",
     children: children.slice(0, MISSION_LIMITS.children).map(describeChild)
   };
@@ -109,7 +120,12 @@ export function applyMissionRun(db, taskId, workspaceCode, snapshot, now = new D
   }
   entry.run = { ...entry.run, ...snapshot, updatedAt: now };
   const finished = !isActiveRun(entry);
-  if (finished) entry.run.finishedAt = now;
+  if (finished) {
+    entry.run.finishedAt = now;
+    const replies = runEntries(task).filter((item) => item.run.reply)
+      .sort((left, right) => String(left.run.finishedAt).localeCompare(String(right.run.finishedAt)));
+    for (const item of replies.slice(0, -MISSION_LIMITS.fullReplies)) item.run.reply = "";
+  }
 
   const agent = db.agents.find((item) => item.id === entry.run.agentId && item.workspaceCode === workspaceCode);
   if (agent) agent.heartbeatAt = now;
@@ -123,7 +139,7 @@ export function applyMissionRun(db, taskId, workspaceCode, snapshot, now = new D
     let reason = "";
     if (active.some((item) => item.run.status === "needs_input")) {
       next = "blocked";
-      reason = "The agent is waiting for an answer in chat";
+      reason = "The agent is waiting for an answer";
     } else if (active.length === 0) {
       next = { completed: "review", failed: "blocked", cancelled: "ready" }[snapshot.status];
       reason = { completed: "The agent finished; check the result", failed: "The run failed", cancelled: "The run was cancelled" }[snapshot.status];
@@ -151,7 +167,32 @@ export function staleMissionRuns(tasks, findJob) {
 
 export function lostMissionRun(task, jobId) {
   const run = runEntries(task).find((entry) => entry.run.jobId === jobId)?.run || { jobId };
-  return { ...run, status: "failed", question: "", error: "The queue no longer has this run, so its result is unknown." };
+  return { ...run, status: "failed", question: "", questionId: "", questionDetails: "", choices: [], error: "The queue no longer has this run, so its result is unknown." };
+}
+
+// Says why a run cannot start from the board, or returns an empty string when it can.
+export function missionRunBlock(task, agent) {
+  if (CLOSED_TASK_STATUSES.has(task.status)) return `This task is ${task.status}. Move it back to ready before starting a run.`;
+  if (runEntries(task).some(isActiveRun)) return "This task already has a run in progress.";
+  if (agent?.status === "paused") return `${agent.name} is paused. Resume it, or assign the task to another agent.`;
+  return "";
+}
+
+// A board run has no chat history, so the message carries what the agent needs to know.
+export function buildMissionRunMessage(task, agent, instructions = "") {
+  const thread = Array.isArray(task.thread) ? task.thread : [];
+  const notes = thread.filter((entry) => NOTE_TYPES.has(entry?.type)).slice(-MISSION_LIMITS.contextNotes)
+    .map((entry) => `- ${entry.type === "blocker" ? "Blocker: " : ""}${entry.text}`).join("\n");
+  const last = runEntries(task).filter((entry) => entry.run.status === "completed").at(-1)?.run;
+  const extra = clip(instructions, MISSION_LIMITS.instructionChars);
+  return [
+    agent ? `You are ${agent.name}, working as ${agent.role || "engineer"}.${agent.description ? ` ${agent.description}` : ""}` : `You are working as ${task.role || "engineer"}.`,
+    `Task: ${task.title}`,
+    task.prompt,
+    notes ? `Notes on this task, oldest first:\n${notes.length > MISSION_LIMITS.contextChars ? `…${notes.slice(1 - MISSION_LIMITS.contextChars)}` : notes}` : "",
+    last ? `Result of the previous run:\n${clip(last.reply || last.summary, MISSION_LIMITS.contextChars)}` : "",
+    extra ? `Instructions for this run:\n${extra}` : ""
+  ].filter(Boolean).join("\n\n");
 }
 
 export function addMissionNote(task, { type, text, by }, now = new Date().toISOString()) {
