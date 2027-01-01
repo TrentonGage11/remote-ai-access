@@ -140,6 +140,7 @@ import {
   addMissionNote,
   applyMissionRun,
   buildMissionRunMessage,
+  splitMissionRunMessage,
   describeMissionAgent,
   describeMissionRepeat,
   describeMissionTask,
@@ -1509,9 +1510,9 @@ function startMissionRun(req, { workspaceCode, findTask, provider, model, toolPr
     const agent = task.agentId ? db.agents.find((item) => item.id === task.agentId && item.workspaceCode === workspaceCode) : null;
     const block = missionRunBlock(task, agent);
     if (block) return { status: 409, error: block };
-    const content = buildMissionRunMessage(task, agent, instructions);
+    const messages = splitMissionRunMessage(buildMissionRunMessage(task, agent, instructions), chatMessageMaxChars);
     const runReq = Object.create(req);
-    runReq.body = { provider, model, agentMode: true, toolProfile, autoCompact: true, messages: [{ role: "user", content }] };
+    runReq.body = { provider, model, agentMode: true, toolProfile, autoCompact: true, messages };
     const job = enqueueChatJob(runReq);
     job.missionTaskId = task.id;
     if (scheduleId) Object.assign(job, { scheduleId, gitTouchedPaths: [], gitTouchAll: false });

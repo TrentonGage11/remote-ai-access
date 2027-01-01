@@ -4,6 +4,7 @@ import {
   MISSION_LIMITS,
   addMissionNote,
   buildMissionRunMessage,
+  splitMissionRunMessage,
   applyMissionRun,
   describeMissionAgent,
   describeMissionRepeat,
@@ -16,6 +17,7 @@ import {
   summarizeMissionTask,
   updateMissionTask
 } from "../src/mission-control.js";
+import { resolveProviderMessageContext } from "../src/chat-context.js";
 import { restoreChatJobState, serializeChatJobState } from "../src/chat-job-persistence.js";
 
 const AT = "2026-12-30T05:00:00.000Z";
@@ -215,6 +217,22 @@ test("long notes keep their newest part in a board run message", () => {
   const message = buildMissionRunMessage(task, null);
   assert.ok(message.length < MISSION_LIMITS.contextChars + 300);
   assert.match(message, /newest/);
+});
+
+test("a long task reaches the provider whole instead of losing its middle", () => {
+  const [task] = makeDb().tasks;
+  task.prompt = `${"word ".repeat(1150)}NEVER TOUCH THE SCHEMA ${"word ".repeat(1150)}`.trim();
+  addMissionNote(task, { text: "n".repeat(3900) }, AT);
+  const whole = buildMissionRunMessage(task, null, "i".repeat(4000));
+  const limits = { messageMaxChars: 8000, contextMaxChars: 32_000, summaryMaxChars: 6000 };
+  const sent = resolveProviderMessageContext({ autoCompact: true, messages: splitMissionRunMessage(whole, 8000) }, limits);
+  assert.equal(sent.compaction.applied, false);
+  assert.ok(sent.messages.length > 1);
+  assert.ok(sent.messages.some((message) => message.content.includes("NEVER TOUCH THE SCHEMA")));
+  const parts = splitMissionRunMessage(whole, 8000).map((message) => message.content.replace(/^\[Task message, part \d+ of \d+\]\n/, ""));
+  assert.equal(parts.join(""), whole);
+  assert.deepEqual(splitMissionRunMessage("short", 8000), [{ role: "user", content: "short" }]);
+  assert.ok(splitMissionRunMessage("😀".repeat(900), 1000).every((message) => message.content.length <= 1000 && message.content.isWellFormed()));
 });
 
 test("only the newest full results are kept", () => {
