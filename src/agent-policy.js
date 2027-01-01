@@ -14,6 +14,7 @@ const READ_ONLY_TOOLS = new Set([
   "fetch_webpage",
   "preview_markdown",
   "search_workspace",
+  "code_map",
   "spawn_subagent",
   "get_subagent",
   "wait_subagents",

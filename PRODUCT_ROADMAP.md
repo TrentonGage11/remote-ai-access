@@ -138,6 +138,12 @@ Status: deployed foundation; semantic dependency metadata added in this batch
   index of symbols/imports/dependencies with bounded parser labels, regex
   fallback, and classified dependency edges. It skips dependency/build folders
   and large files. Full Tree-sitter indexing remains future work.
+  **Implemented, not deployed yet (Jan 1, 2027):** JavaScript, TypeScript, Python,
+  and Go imports resolve to the real files behind them, including tsconfig aliases,
+  Python packages, and Go modules. Each file lists what it uses and what uses it,
+  in File Lab and in the context given to coding subagents. Agents can query the
+  links, the files a change affects, and symbols with the read-only `code_map` tool. Rust, Java, Ruby, and
+  PHP imports are still listed without file links.
 - No automatic commit or deployment: **done guardrail**; the existing write and Git approval gates
   remain authoritative.
 
@@ -366,7 +372,7 @@ artifacts, and evidence-backed pass/fail criteria instead of leaderboard scores.
 ## Recommended follow-on order
 
 1. Add richer Mission Control agent registry, task threads, and heartbeat/delegation controls.
-2. Add parser-specific code-map edges or a full Tree-sitter index where the dependency cost is justified.
+2. Parser-specific code-map edges are implemented for JavaScript, TypeScript, Python, and Go. Add other languages or a full Tree-sitter index where the dependency cost is justified.
 3. Add bounded Node-service deployment support through the privileged helper when the physical server/SaaS work begins.
 4. Add the optional REA execution adapter and reviewable evidence sessions behind explicit approvals.
 5. Keep SaaS/multi-tenant infrastructure deferred until the physical server is ready.

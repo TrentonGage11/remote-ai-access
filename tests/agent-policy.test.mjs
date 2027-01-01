@@ -15,6 +15,7 @@ test("unknown profiles preserve legacy full access", () => {
 test("read-only profile blocks mutating and terminal tools", () => {
   assert.equal(isAgentToolAllowed("read_file", "read-only"), true);
   assert.equal(isAgentToolAllowed("search_workspace", "read-only"), true);
+  assert.equal(isAgentToolAllowed("code_map", "read-only"), true);
   assert.equal(isAgentToolAllowed("write_file", "read-only"), false);
   assert.equal(isAgentToolAllowed("run_terminal", "read-only"), false);
   assert.equal(isAgentToolAllowed("run_tests", "read-only"), false);

@@ -164,6 +164,7 @@ import { matchesUnlockCode, parseWorkspaceUnlockCodes } from "./workspace-unlock
 import { extractGeneratedImage, normalizeImageRequest, parseWikimediaImageResults } from "./image-tools.js";
 import { buildWorkspaceActivityTimeline } from "./workspace-activity.js";
 import { buildCodeMap, codeMapSummary, selectRelevantCodeMapEntries } from "./code-map.js";
+import { queryCodeMap } from "./code-map-query.js";
 import { collectSubagentArtifacts, extractSubagentContextProposals, mergeSubagentAcceptance } from "./subagent-results.js";
 import { listAnalysisProviders } from "./analysis-providers.js";
 import { createReviewWorkflow, recordReviewStage } from "./review-workflow.js";
@@ -521,6 +522,27 @@ const imagePreviewCacheRoot = path.join(os.tmpdir(), "remote-ai-image-preview-ca
 const imagePreviewJobs = new Map();
 const codeMapCache = new Map();
 const codeMapBuilds = new Map();
+const codeMapParseCaches = new Map();
+
+async function loadCodeMap(rootPath, rel, maxAgeMs = 60_000) {
+  const key = `${getWorkspaceContext().code}:${rel || "."}`;
+  const cachedMap = codeMapCache.get(key);
+  if (cachedMap && Date.now() - Date.parse(cachedMap.generatedAt || 0) <= maxAgeMs) return { map: cachedMap, cached: true };
+  let pending = codeMapBuilds.get(key);
+  if (!pending) {
+    // Only whole-workspace maps are rebuilt often enough to be worth keeping the parses.
+    if (!rel && !codeMapParseCaches.has(key)) codeMapParseCaches.set(key, new Map());
+    pending = buildCodeMap(rootPath, { parseCache: codeMapParseCaches.get(key) });
+    codeMapBuilds.set(key, pending);
+  }
+  try {
+    const map = await pending;
+    codeMapCache.set(key, map);
+    return { map, cached: false };
+  } finally {
+    if (codeMapBuilds.get(key) === pending) codeMapBuilds.delete(key);
+  }
+}
 const adminDashboardToken = String(process.env.ADMIN_DASHBOARD_TOKEN || "").trim();
 const adminSettingsDbPath = path.resolve(process.env.ADMIN_SETTINGS_DB_PATH || path.join(sandboxBaseRoot, "_admin", "settings-db.json"));
 let adminSettingsCache = null;
@@ -7287,6 +7309,23 @@ const agentToolDefinitions = [
   {
     type: "function",
     function: {
+      name: "code_map",
+      description: "Look up how workspace code files depend on each other (JavaScript, TypeScript, Python, Go). Use impact before changing a shared file to see everything that imports it, directly or through other files.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", description: "overview (most used files)|file (symbols, uses and usedBy of one file)|impact (all files that depend on one file)|find_symbol (where a function or class is defined)" },
+          path: { type: "string", description: "workspace file path, for file and impact" },
+          query: { type: "string", description: "symbol name or part of it, for find_symbol" },
+          limit: { type: "number", description: "maximum results, up to 100" }
+        },
+        required: ["action"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "run_tests",
       description: "List test profiles or run an automated test profile.",
       parameters: {
@@ -7728,14 +7767,7 @@ async function spawnResearchSubagent(req, args) {
   let codeMapContext = "";
   if (role === "coding") {
     try {
-      const codeMapKey = `${workspaceCode}:.`;
-      let map = codeMapCache.get(codeMapKey);
-      if (!map || Date.now() - Date.parse(map.generatedAt || 0) > 60_000) {
-        const pending = codeMapBuilds.get(codeMapKey) || buildCodeMap(getWorkspaceContext().sandboxRoot);
-        codeMapBuilds.set(codeMapKey, pending);
-        try { map = await pending; } finally { if (codeMapBuilds.get(codeMapKey) === pending) codeMapBuilds.delete(codeMapKey); }
-        codeMapCache.set(codeMapKey, map);
-      }
+      const { map } = await loadCodeMap(getWorkspaceContext().sandboxRoot, "");
       const relevant = selectRelevantCodeMapEntries(map, task, 12);
       if (relevant.length > 0) {
         codeMapContext = `\n\nRelevant workspace code map context (index only; inspect files before editing):\n${JSON.stringify(relevant)}`;
@@ -8204,6 +8236,13 @@ async function executeAgentTool(req, callName, args) {
         filesScanned: result.filesScanned,
         resultCount: result.resultCount
       });
+      return result;
+    }
+    case "code_map": {
+      // Short cache: an agent may have just edited a file, and only changed files are parsed again.
+      const { map } = await loadCodeMap(getWorkspaceContext().sandboxRoot, "", 3_000);
+      const result = queryCodeMap(map, args || {});
+      await appendAuditLog(req, "agent-tool", { name: callName, action: result.action, path: result.path, query: result.query });
       return result;
     }
     case "run_tests": {
@@ -11477,6 +11516,7 @@ app.get("/api/tools", (req, res) => {
       { toolName: "manage_snapshots", description: "List/create/restore snapshots", whyUseful: "Safe rollback points" },
       { toolName: "diff_merge", description: "Diff refs/paths and merge file from snapshot", whyUseful: "Review + controlled apply" },
       { toolName: "search_workspace", description: "Full-text + semantic sandbox search", whyUseful: "Find relevant code fast" },
+      { toolName: "code_map", description: "File dependencies, impact, and symbol lookup", whyUseful: "See what a change affects" },
       { toolName: "run_tests", description: "List and run test profiles", whyUseful: "Validate changes quickly" },
       { toolName: "schedule_task", description: "Run actions on schedule", whyUseful: "Automation" },
       { toolName: "notify_user", description: "Send alerts/updates", whyUseful: "Responsive UX" }
@@ -12733,18 +12773,10 @@ app.get("/api/files/code-map", async (req, res) => {
     const { absolute, rel } = resolveSandboxPath(targetPath);
     const stat = await fsp.stat(absolute);
     if (!stat.isDirectory()) return res.status(400).json({ error: "code-map path must be a directory" });
-    const cacheKey = `${getWorkspaceContext().code}:${rel || "."}`;
-    let map = refresh ? null : codeMapCache.get(cacheKey);
-    const hadFreshMap = Boolean(map && Date.now() - Date.parse(map.generatedAt || 0) <= 60_000);
-    if (!hadFreshMap) {
-      const pending = codeMapBuilds.get(cacheKey) || buildCodeMap(absolute);
-      codeMapBuilds.set(cacheKey, pending);
-      try { map = await pending; } finally { if (codeMapBuilds.get(cacheKey) === pending) codeMapBuilds.delete(cacheKey); }
-      codeMapCache.set(cacheKey, map);
-    }
+    const { map, cached } = await loadCodeMap(absolute, rel, refresh ? -1 : undefined);
     await appendAuditLog(req, "code-map", { path: rel, refreshed: refresh, ...codeMapSummary(map) });
     const { root: _root, ...publicMap } = map;
-    return res.json({ ok: true, path: rel, cached: !refresh && hadFreshMap, ...publicMap, summary: codeMapSummary(map) });
+    return res.json({ ok: true, path: rel, cached, ...publicMap, summary: codeMapSummary(map) });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to build code map") });
   }

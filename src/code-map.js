@@ -1,10 +1,13 @@
 import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { parse as parseTypeScript } from "@typescript-eslint/parser";
+import { CODE_MAP_CONFIG_NAME, linkCodeMapEntries } from "./code-map-links.js";
 
 const DEFAULT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".rb", ".php"]);
 const IGNORED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build", "coverage"]);
-const MAX_FILE_BYTES = 512 * 1024;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_CONFIG_FILES = 1000;
+const MAX_CONFIG_BYTES = 64 * 1024;
 const BUILTIN_MODULES = new Set([
   "assert", "buffer", "child_process", "crypto", "events", "fs", "http", "https", "net", "os", "path", "process", "stream", "tls", "url", "util", "worker_threads", "zlib"
 ]);
@@ -79,6 +82,37 @@ function stripComments(source) {
     .replace(/(^|\s)#.*$/gm, (value) => value.replace(/[^\n]/g, " "));
 }
 
+// Reads imports from the syntax tree, so import-like text inside strings is never counted.
+function collectAstImports(ast) {
+  const found = [];
+  const add = (sourceNode, node) => {
+    const value = sourceNode?.type === "TemplateLiteral" && sourceNode.quasis.length === 1 ? sourceNode.quasis[0].value.cooked : sourceNode?.value;
+    if (typeof value === "string" && value && found.length < 500) found.push({ source: value.slice(0, 300), line: Number(node.loc?.start?.line || 1) });
+  };
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration", "ImportExpression"].includes(node.type)) add(node.source, node);
+    if (node.type === "TSImportType") add(node.source || node.argument?.literal, node);
+    if (node.type === "TSExternalModuleReference") add(node.expression, node);
+    if (node.type === "CallExpression" && node.callee?.type === "Identifier" && node.callee.name === "require") add(node.arguments?.[0], node);
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "parent" || key === "tokens" || key === "comments" || key === "loc" || key === "range") continue;
+      if (Array.isArray(value)) value.forEach(visit);
+      else if (value && typeof value === "object") visit(value);
+    }
+  };
+  visit(ast);
+  return found;
+}
+
+// Names after "from x import", including parenthesized and backslash-continued lists.
+function pythonImportedNames(lines, index) {
+  let text = lines[index].replace(/^.*?\bimport\b/, "");
+  const closed = () => (/^\s*\(/.test(text) ? text.includes(")") : !/\\\s*$/.test(text));
+  for (let next = index + 1; next < lines.length && next <= index + 200 && !closed(); next += 1) text = `${text.replace(/\\\s*$/, " ")} ${lines[next]}`;
+  return text.split(/[);]/)[0].replace(/^\s*\(/, "").split(",").map((item) => item.trim().split(/\s+/)[0]).filter((item) => /^(?:\*|[A-Za-z_]\w*)$/.test(item)).slice(0, 200);
+}
+
 function parseSource(source, extension) {
   const symbols = [];
   const imports = [];
@@ -99,10 +133,11 @@ function parseSource(source, extension) {
   };
 
   if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(extension)) {
-    let parsedAst = null;
+    let astImports = null;
     if (rawSource.length <= 128 * 1024) {
       try {
-        parsedAst = parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
+        const ast = parseTypeScript(String(source || ""), { filePath: `file${extension}`, ecmaVersion: "latest", sourceType: "module", jsx: extension === ".jsx" || extension === ".tsx", errorOnUnknownASTType: false });
+        astImports = collectAstImports(ast);
         parser = "typescript-estree";
       } catch {
         parser = "bounded-js-imports";
@@ -115,49 +150,32 @@ function parseSource(source, extension) {
     addMatches(/\b(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/g, "type");
     addMatches(/\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, "function");
     addMatches(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g, "function");
-    const addImport = (match, offset) => {
-      const sourceName = String(match[1] || "").slice(0, 300);
-      if (!sourceName) return;
-      const position = offset + Math.max(0, String(match[0] || "").search(/\b(?:import|export)\b/));
-      let low = 0; let high = lineOffsets.length - 1;
-      while (low <= high) {
-        const middle = (low + high) >> 1;
-        if (lineOffsets[middle] <= position) low = middle + 1;
-        else high = middle - 1;
-      }
-      const line = high + 1;
-      const item = { source: sourceName, line };
-      if (imports.length >= 500) return;
-      imports.push(item); dependencies.push(sourceName);
-    };
-    const lineOffsets = [0];
-    for (let index = 0; index < importSource.length; index += 1) if (importSource[index] === "\n") lineOffsets.push(index + 1);
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
-    for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
-    for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
-    if (parsedAst) {
-      const addAstImport = (sourceNode, node) => {
-        const sourceName = String(sourceNode?.value || "").slice(0, 300);
-        const line = Number(node?.loc?.start?.line || 1);
-        if (!sourceName || dependencies.includes(sourceName) || imports.length >= 500) return;
-        imports.push({ source: sourceName, line });
-        dependencies.push(sourceName);
-      };
-      const visit = (node) => {
-        if (!node || typeof node !== "object") return;
-        if (node.type === "ImportDeclaration") addAstImport(node.source, node);
-        if ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source) addAstImport(node.source, node);
-        if (node.type === "ImportExpression" && node.source?.type === "Literal") addAstImport(node.source, node);
-        if (node.type === "CallExpression" && node.callee?.type === "Identifier" && node.callee.name === "require" && node.arguments?.[0]?.type === "Literal") addAstImport(node.arguments[0], node);
-        for (const [key, value] of Object.entries(node)) {
-          if (key === "parent" || key === "tokens" || key === "comments") continue;
-          if (Array.isArray(value)) value.forEach(visit);
-          else if (value && typeof value === "object") visit(value);
+    if (astImports) {
+      for (const item of astImports) { imports.push(item); dependencies.push(item.source); }
+    } else {
+      const addImport = (match, offset) => {
+        const sourceName = String(match[1] || "").slice(0, 300);
+        if (!sourceName) return;
+        const position = offset + Math.max(0, String(match[0] || "").search(/\b(?:import|export)\b/));
+        let low = 0; let high = lineOffsets.length - 1;
+        while (low <= high) {
+          const middle = (low + high) >> 1;
+          if (lineOffsets[middle] <= position) low = middle + 1;
+          else high = middle - 1;
         }
+        const line = high + 1;
+        const item = { source: sourceName, line };
+        if (imports.length >= 500) return;
+        imports.push(item); dependencies.push(sourceName);
       };
-      visit(parsedAst);
+      const lineOffsets = [0];
+      for (let index = 0; index < importSource.length; index += 1) if (importSource[index] === "\n") lineOffsets.push(index + 1);
+      // Blanked comments leave long runs of whitespace, so these anchor to a line start instead of skipping "\s*".
+      for (const match of importSource.matchAll(/(?:^|;)[ \t]*import\s+(?:[^;"'`]{0,2000}?\s+from\s+)?["']([^"']+)["']/gm)) { if (imports.length >= 500) break; addImport(match, match.index); }
+      for (const match of importSource.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
+      for (const match of importSource.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
+      for (const match of importSource.matchAll(/(?:^|;)[ \t]*export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?\s+from\s+|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/gm)) { if (imports.length >= 500) break; addImport(match, match.index); }
     }
-    for (const match of importSource.matchAll(/(?:^|[;\n])\s*export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?\s+from\s+|\{[^;"'`]{0,2000}?\}\s+from\s+)["']([^"']+)["']/g)) { if (imports.length >= 500) break; addImport(match, match.index); }
   } else if (extension === ".py") {
     addMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/gm, "function");
     addMatches(/^\s*class\s+([A-Za-z_]\w*)/gm, "class");
@@ -165,7 +183,8 @@ function parseSource(source, extension) {
       const match = line.match(/^\s*(?:from\s+([^\s]+)\s+import|import\s+(.+))/);
       if (match) {
         const sources = (match[1] || match[2]).split(",").map((item) => item.trim().split(/\s+/)[0]).filter(Boolean);
-        for (const sourceName of sources) { const item = { source: sourceName, line: index + 1 }; imports.push(item); dependencies.push(sourceName); }
+        const names = match[1] ? { names: pythonImportedNames(lines, index) } : {};
+        for (const sourceName of sources) { const item = { source: sourceName, line: index + 1, ...names }; imports.push(item); dependencies.push(sourceName); }
       }
     });
   } else if ([".go", ".rs", ".java", ".rb", ".php"].includes(extension)) {
@@ -211,13 +230,28 @@ function classifyDependency(source, filePath) {
   return { source: value, kind: BUILTIN_MODULES.has(packageName) ? "builtin" : "package", packageName };
 }
 
-async function collectFiles(root, fsOps, extensions, files = [], current = root) {
+async function readConfigFiles(root, fsOps, files) {
+  const configs = [];
+  for (const file of files) {
+    try {
+      if ((await fsOps.stat(file)).size > MAX_CONFIG_BYTES) continue;
+      configs.push({ path: relativeFile(root, file), text: await fsOps.readFile(file, "utf8") });
+    } catch (error) {
+      if (!["EACCES", "ENOENT", "EPERM"].includes(error?.code)) throw error;
+    }
+  }
+  return configs;
+}
+
+async function collectFiles(root, fsOps, extensions, configs, files = [], current = root) {
   const entries = await fsOps.readdir(current, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.isDirectory() && !IGNORED_DIRECTORIES.has(entry.name)) {
-      await collectFiles(root, fsOps, extensions, files, path.join(current, entry.name));
+      await collectFiles(root, fsOps, extensions, configs, files, path.join(current, entry.name));
     } else if (entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())) {
       files.push(path.join(current, entry.name));
+    } else if (entry.isFile() && configs.length < MAX_CONFIG_FILES && CODE_MAP_CONFIG_NAME.test(entry.name)) {
+      configs.push(path.join(current, entry.name));
     }
     if (files.length >= 10_000) break;
   }
@@ -228,27 +262,39 @@ export async function buildCodeMap(rootPath, options = {}, fsOps = fsp) {
   const root = path.resolve(rootPath);
   const extensions = options.extensions instanceof Set ? options.extensions : DEFAULT_EXTENSIONS;
   const maxFiles = normalizeLimit(options.maxFiles, 10_000);
-  const files = (await collectFiles(root, fsOps, extensions)).slice(0, maxFiles);
+  const configFiles = [];
+  const files = (await collectFiles(root, fsOps, extensions, configFiles)).slice(0, maxFiles);
   const entries = [];
+  // Maps a path to its last parse, so a rebuild only reads the files that changed.
+  const previous = options.parseCache instanceof Map ? options.parseCache : new Map();
+  const parsedFiles = new Map();
   let skipped = 0;
   for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
     const file = files[fileIndex];
     try {
       const stat = await fsOps.stat(file);
       if (stat.size > MAX_FILE_BYTES) { skipped += 1; continue; }
-      const source = await fsOps.readFile(file, "utf8");
-      const parsed = parseSource(source, path.extname(file).toLowerCase());
       const relativePath = relativeFile(root, file);
+      const known = previous.get(relativePath);
+      const parsed = known && known.bytes === stat.size && known.mtimeMs === stat.mtimeMs
+        ? known.parsed
+        : parseSource(await fsOps.readFile(file, "utf8"), path.extname(file).toLowerCase());
+      parsedFiles.set(relativePath, { bytes: stat.size, mtimeMs: stat.mtimeMs, parsed });
       const dependencyEdges = parsed.dependencies
         .map((dependency) => classifyDependency(dependency, relativePath))
         .filter(Boolean);
-      entries.push({ path: relativePath, bytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed, dependencyEdges });
+      entries.push({ path: relativePath, bytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed, imports: parsed.imports.map((item) => ({ ...item })), dependencyEdges });
     } catch (error) {
       if (["EACCES", "ENOENT", "EPERM"].includes(error?.code)) { skipped += 1; continue; }
       throw error;
     }
     if ((fileIndex + 1) % 25 === 0) await new Promise((resolve) => setImmediate(resolve));
   }
+  if (options.parseCache instanceof Map) {
+    options.parseCache.clear();
+    for (const [key, value] of parsedFiles) options.parseCache.set(key, value);
+  }
+  linkCodeMapEntries(entries, await readConfigFiles(root, fsOps, configFiles));
   return { version: 1, generatedAt: new Date().toISOString(), root: root, files: entries, fileCount: entries.length, skippedCount: skipped };
 }
 
@@ -261,6 +307,7 @@ export function codeMapSummary(map) {
     symbolCount: files.reduce((total, item) => total + (item.symbols?.length || 0), 0),
     importCount: files.reduce((total, item) => total + (item.imports?.length || 0), 0),
     dependencyCount: files.reduce((total, item) => total + (item.dependencies?.length || 0), 0),
+    linkCount: files.reduce((total, item) => total + (item.linksTo?.length || 0), 0),
     skippedCount: Number(map?.skippedCount || 0)
   };
 }
@@ -288,7 +335,8 @@ export function selectRelevantCodeMapEntries(map, query, limit = 12) {
     path: file.path,
     symbols: (file.symbols || []).slice(0, 40),
     imports: (file.imports || []).slice(0, 40)
-    , dependencies: (file.dependencies || []).slice(0, 40), dependencyEdges: (file.dependencyEdges || []).slice(0, 40), parser: file.parser || "bounded-regex"
+    , dependencies: (file.dependencies || []).slice(0, 40), dependencyEdges: (file.dependencyEdges || []).slice(0, 40).map(({ targets: _targets, ...edge }) => edge), parser: file.parser || "bounded-regex",
+    linksTo: (file.linksTo || []).slice(0, 20), usedBy: (file.usedBy || []).slice(0, 20), usedByCount: file.usedByCount || 0
   }));
 }
 
