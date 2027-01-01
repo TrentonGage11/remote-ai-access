@@ -212,4 +212,13 @@ test("rebuilding with a parse cache only reads changed files and drops deleted o
   await fsp.rm(path.join(root, "a.py"));
   await buildCodeMap(root, { parseCache }, ops);
   assert.deepEqual([...parseCache.keys()], ["b.py", "c.py"]);
+test("code map prefers files of the importing language and keeps # aliases", async () => {
+  const { file } = await mapOf({
+    "tsconfig.json": '{ "compilerOptions": { "paths": { "#lib/*": ["./src/*"] } } }',
+    "main.cjs": 'const util = require("./src/util");\n',
+    "main.ts": 'import util from "#lib/util";\n',
+    "src/util.js": "", "src/util.ts": ""
+  });
+  assert.deepEqual(file("main.cjs").linksTo, ["src/util.js"]);
+  assert.deepEqual(file("main.ts").linksTo, ["src/util.ts"]);
 });

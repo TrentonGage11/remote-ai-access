@@ -1,7 +1,9 @@
 import path from "node:path";
 
 const JS_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"]);
-const JS_RESOLVE_ORDER = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+const TS_RESOLVE_ORDER = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+// Node never picks a TypeScript file over a JavaScript one for an import without an extension.
+const JS_RESOLVE_ORDER = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"];
 // TypeScript sources import their siblings by the name of the emitted file.
 const TS_SOURCE_EXTENSIONS = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"] };
 const MAX_TARGETS_PER_EDGE = 50;
@@ -68,7 +70,7 @@ function readConfigs(configs) {
   return { goModules, aliases };
 }
 
-function resolveJsPath(candidate, paths) {
+function resolveJsPath(candidate, paths, order) {
   if (candidate === null) return null;
   if (paths.has(candidate)) return candidate;
   const extension = path.posix.extname(candidate);
@@ -76,8 +78,8 @@ function resolveJsPath(candidate, paths) {
     const source = candidate.slice(0, -extension.length) + replacement;
     if (paths.has(source)) return source;
   }
-  if (candidate) for (const suffix of JS_RESOLVE_ORDER) if (paths.has(candidate + suffix)) return candidate + suffix;
-  for (const suffix of JS_RESOLVE_ORDER) {
+  if (candidate) for (const suffix of order) if (paths.has(candidate + suffix)) return candidate + suffix;
+  for (const suffix of order) {
     const index = path.posix.join(candidate, `index${suffix}`);
     if (paths.has(index)) return index;
   }
@@ -86,10 +88,12 @@ function resolveJsPath(candidate, paths) {
 
 function resolveJs(source, filePath, context) {
   // Browser modules often carry a cache-busting query, such as ./app.js?v=3.
-  const specifier = source.replace(/[?#].*$/, "");
+  // A leading "#" is kept, because it starts an alias such as #lib/util.
+  const specifier = source.replace(/(?<=.)[?#].*$/, "");
+  const order = /\.tsx?$/i.test(filePath) ? TS_RESOLVE_ORDER : JS_RESOLVE_ORDER;
   const directory = directoryOf(filePath);
   if (/^\.\.?(?:\/|$)/.test(specifier)) {
-    const found = resolveJsPath(joinInRoot(directory, specifier), context.paths);
+    const found = resolveJsPath(joinInRoot(directory, specifier), context.paths, order);
     return found ? [found] : [];
   }
   if (!specifier || specifier.startsWith("/") || /^[a-z][a-z\d+.-]*:/i.test(specifier)) return [];
@@ -102,12 +106,12 @@ function resolveJs(source, filePath, context) {
         if (!matches) continue;
         const captured = pattern.wildcard ? specifier.slice(pattern.prefix.length, specifier.length - pattern.suffix.length) : "";
         for (const target of pattern.targets) {
-          const found = resolveJsPath(joinInRoot(base, target.replace("*", () => captured)), context.paths);
+          const found = resolveJsPath(joinInRoot(base, target.replace("*", () => captured)), context.paths, order);
           if (found) return [found];
         }
       }
       if (hasBaseUrl) {
-        const found = resolveJsPath(joinInRoot(base, specifier), context.paths);
+        const found = resolveJsPath(joinInRoot(base, specifier), context.paths, order);
         if (found) return [found];
       }
     }
