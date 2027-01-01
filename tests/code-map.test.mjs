@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { buildCodeMap, codeMapSummary, selectRelevantCodeMapEntries } from "../src/code-map.js";
+import { queryCodeMap } from "../src/code-map-query.js";
 
 test("buildCodeMap indexes symbols and imports while ignoring dependency folders", async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-code-map-"));
@@ -168,6 +169,49 @@ test("code map reads imports of large JS files without slowing down on long comm
   assert.equal(file("big.js").parser, "bounded-regex-large-file");
   assert.deepEqual(file("big.js").linksTo, ["a.js", "b.js"]);
   assert.ok(performance.now() - started < 5000);
+});
+
+test("queryCodeMap reports impact through other files, cycles included", async () => {
+  const { map } = await mapOf({
+    "db.js": 'import "./page.js";\nexport function connect() {}\n',
+    "store.js": 'import { connect } from "./db.js";\nimport lodash from "lodash";\nexport function disconnectAll() {}\n',
+    "page.js": 'import "./store.js";\n',
+    "lib.rs": "fn main() {}\n"
+  });
+  assert.deepEqual(queryCodeMap(map, { action: "impact", path: "./db.js" }), {
+    action: "impact", path: "db.js", affectedCount: 2, directCount: 1,
+    affected: [{ path: "store.js", depth: 1 }, { path: "page.js", depth: 2 }]
+  });
+  const store = queryCodeMap(map, { action: "file", path: "store.js" });
+  assert.deepEqual([store.uses, store.usedBy, store.packages], [["db.js"], ["page.js"], ["lodash"]]);
+  assert.deepEqual(queryCodeMap(map, { action: "find_symbol", query: "connect" }).matches.map((item) => item.name), ["connect", "disconnectAll"]);
+  assert.equal(queryCodeMap(map, { action: "overview", limit: 1 }).mostUsed.length, 1);
+  assert.match(queryCodeMap(map, { action: "impact", path: "lib.rs" }).note, /not linked/);
+  assert.throws(() => queryCodeMap(map, { action: "file", path: "src/db.js" }), /not in the code map.*db\.js/);
+  assert.throws(() => queryCodeMap(map, { action: "file" }), /path is required/);
+  assert.throws(() => queryCodeMap(map, {}), /action must be/);
+});
+
+test("rebuilding with a parse cache only reads changed files and drops deleted ones", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-code-map-"));
+  await fsp.writeFile(path.join(root, "a.py"), "from b import x\n");
+  await fsp.writeFile(path.join(root, "b.py"), "x = 1\n");
+  const parseCache = new Map();
+  const reads = [];
+  const ops = { readdir: fsp.readdir, stat: fsp.stat, readFile: (file, encoding) => { reads.push(path.basename(file)); return fsp.readFile(file, encoding); } };
+  const first = await buildCodeMap(root, { parseCache }, ops);
+  reads.length = 0;
+  const second = await buildCodeMap(root, { parseCache }, ops);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(second.files, first.files);
+  await fsp.writeFile(path.join(root, "b.py"), "def changed(): pass\n");
+  await fsp.writeFile(path.join(root, "c.py"), "import a\n");
+  const third = await buildCodeMap(root, { parseCache }, ops);
+  assert.deepEqual(reads, ["b.py", "c.py"]);
+  assert.deepEqual(third.files.find((item) => item.path === "a.py").usedBy, ["c.py"]);
+  await fsp.rm(path.join(root, "a.py"));
+  await buildCodeMap(root, { parseCache }, ops);
+  assert.deepEqual([...parseCache.keys()], ["b.py", "c.py"]);
 });
 
 test("code map prefers files of the importing language and keeps # aliases", async () => {

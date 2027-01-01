@@ -13,7 +13,8 @@ const RESEARCH_TOOLS = Object.freeze([
   "get_youtube_transcript",
   "fetch_webpage",
   "preview_markdown",
-  "search_workspace"
+  "search_workspace",
+  "code_map"
 ]);
 
 const REVIEW_TOOLS = Object.freeze([...RESEARCH_TOOLS]);

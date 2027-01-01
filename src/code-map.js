@@ -265,24 +265,34 @@ export async function buildCodeMap(rootPath, options = {}, fsOps = fsp) {
   const configFiles = [];
   const files = (await collectFiles(root, fsOps, extensions, configFiles)).slice(0, maxFiles);
   const entries = [];
+  // Maps a path to its last parse, so a rebuild only reads the files that changed.
+  const previous = options.parseCache instanceof Map ? options.parseCache : new Map();
+  const parsedFiles = new Map();
   let skipped = 0;
   for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
     const file = files[fileIndex];
     try {
       const stat = await fsOps.stat(file);
       if (stat.size > MAX_FILE_BYTES) { skipped += 1; continue; }
-      const source = await fsOps.readFile(file, "utf8");
-      const parsed = parseSource(source, path.extname(file).toLowerCase());
       const relativePath = relativeFile(root, file);
+      const known = previous.get(relativePath);
+      const parsed = known && known.bytes === stat.size && known.mtimeMs === stat.mtimeMs
+        ? known.parsed
+        : parseSource(await fsOps.readFile(file, "utf8"), path.extname(file).toLowerCase());
+      parsedFiles.set(relativePath, { bytes: stat.size, mtimeMs: stat.mtimeMs, parsed });
       const dependencyEdges = parsed.dependencies
         .map((dependency) => classifyDependency(dependency, relativePath))
         .filter(Boolean);
-      entries.push({ path: relativePath, bytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed, dependencyEdges });
+      entries.push({ path: relativePath, bytes: stat.size, mtimeMs: stat.mtimeMs, ...parsed, imports: parsed.imports.map((item) => ({ ...item })), dependencyEdges });
     } catch (error) {
       if (["EACCES", "ENOENT", "EPERM"].includes(error?.code)) { skipped += 1; continue; }
       throw error;
     }
     if ((fileIndex + 1) % 25 === 0) await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (options.parseCache instanceof Map) {
+    options.parseCache.clear();
+    for (const [key, value] of parsedFiles) options.parseCache.set(key, value);
   }
   linkCodeMapEntries(entries, await readConfigFiles(root, fsOps, configFiles));
   return { version: 1, generatedAt: new Date().toISOString(), root: root, files: entries, fileCount: entries.length, skippedCount: skipped };
