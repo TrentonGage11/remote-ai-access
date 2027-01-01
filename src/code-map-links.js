@@ -9,7 +9,7 @@ const TS_SOURCE_EXTENSIONS = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"] };
 const MAX_TARGETS_PER_EDGE = 50;
 const MAX_LINKS_PER_FILE = 500;
 
-export const CODE_MAP_CONFIG_NAME = /^(?:go\.mod|(?:ts|js)config(?:\.[\w-]+)?\.json)$/;
+export const CODE_MAP_CONFIG_NAME = /^(?:go\.mod|package\.json|(?:ts|js)config(?:\.[\w-]+)?\.json)$/;
 
 // Joins POSIX paths inside the scanned root; null means the result would leave it.
 function joinInRoot(...parts) {
@@ -42,6 +42,7 @@ function parseJsonWithComments(text) {
 function readConfigs(configs) {
   const goModules = [];
   const aliases = new Map();
+  const packageMains = new Map();
   for (const config of configs) {
     const directory = directoryOf(config.path);
     if (path.posix.basename(config.path) === "go.mod") {
@@ -49,8 +50,19 @@ function readConfigs(configs) {
       if (name) goModules.push({ name, directory });
       continue;
     }
-    let compiler;
-    try { compiler = parseJsonWithComments(config.text)?.compilerOptions; } catch { continue; }
+    let settings;
+    try { settings = parseJsonWithComments(config.text); } catch { continue; }
+    if (!settings || typeof settings !== "object") continue;
+    if (path.posix.basename(config.path) === "package.json") {
+      const main = typeof settings.main === "string" && settings.main ? joinInRoot(directory, settings.main) : null;
+      if (main) packageMains.set(directory, main);
+      continue;
+    }
+    // A config ends its project, so parent aliases do not apply unless it extends a file above it.
+    if (!aliases.has(directory)) aliases.set(directory, { scopes: [], inherits: false });
+    const project = aliases.get(directory);
+    if ([settings.extends].flat().some((item) => typeof item === "string" && item.startsWith("../"))) project.inherits = true;
+    const compiler = settings.compilerOptions;
     if (!compiler || typeof compiler !== "object") continue;
     const hasBaseUrl = typeof compiler.baseUrl === "string";
     const base = joinInRoot(directory, hasBaseUrl ? compiler.baseUrl : ".");
@@ -63,23 +75,32 @@ function readConfigs(configs) {
     }
     patterns.sort((left, right) => Number(left.wildcard) - Number(right.wildcard) || right.prefix.length - left.prefix.length);
     if (!patterns.length && !hasBaseUrl) continue;
-    if (!aliases.has(directory)) aliases.set(directory, []);
-    aliases.get(directory).push({ base, patterns, hasBaseUrl });
+    project.scopes.push({ base, patterns, hasBaseUrl });
   }
   goModules.sort((left, right) => right.name.length - left.name.length);
-  return { goModules, aliases };
+  return { goModules, aliases, packageMains };
 }
 
-function resolveJsPath(candidate, paths, order) {
+function resolveJsFile(candidate, paths, order) {
   if (candidate === null) return null;
   const extension = path.posix.extname(candidate);
   const sources = (TS_SOURCE_EXTENSIONS[extension] || []).map((replacement) => candidate.slice(0, -extension.length) + replacement);
   // TypeScript reads "./a.js" as its source a.ts even when the emitted file exists; Node reads the file itself.
   for (const exact of order === TS_RESOLVE_ORDER ? [...sources, candidate] : [candidate, ...sources]) if (paths.has(exact)) return exact;
   if (candidate) for (const suffix of order) if (paths.has(candidate + suffix)) return candidate + suffix;
-  for (const suffix of order) {
-    const index = path.posix.join(candidate, `index${suffix}`);
-    if (paths.has(index)) return index;
+  return null;
+}
+
+function resolveJsPath(candidate, context, order) {
+  if (candidate === null) return null;
+  const { paths, packageMains } = context;
+  const file = resolveJsFile(candidate, paths, order);
+  if (file) return file;
+  // A folder loads the "main" of its package.json, then its index file.
+  const main = packageMains.get(candidate);
+  for (const entry of main ? [main, path.posix.join(main, "index"), path.posix.join(candidate, "index")] : [path.posix.join(candidate, "index")]) {
+    const found = resolveJsFile(entry, paths, order);
+    if (found) return found;
   }
   return null;
 }
@@ -91,12 +112,14 @@ function resolveJs(source, filePath, context) {
   const order = /\.tsx?$/i.test(filePath) ? TS_RESOLVE_ORDER : JS_RESOLVE_ORDER;
   const directory = directoryOf(filePath);
   if (/^\.\.?(?:\/|$)/.test(specifier)) {
-    const found = resolveJsPath(joinInRoot(directory, specifier), context.paths, order);
+    const found = resolveJsPath(joinInRoot(directory, specifier), context, order);
     return found ? [found] : [];
   }
   if (!specifier || specifier.startsWith("/") || /^[a-z][a-z\d+.-]*:/i.test(specifier)) return [];
   for (const ancestor of ancestorsOf(directory)) {
-    for (const { base, patterns, hasBaseUrl } of context.aliases.get(ancestor) || []) {
+    const project = context.aliases.get(ancestor);
+    if (!project) continue;
+    for (const { base, patterns, hasBaseUrl } of project.scopes) {
       for (const pattern of patterns) {
         const matches = pattern.wildcard
           ? specifier.length >= pattern.prefix.length + pattern.suffix.length && specifier.startsWith(pattern.prefix) && specifier.endsWith(pattern.suffix)
@@ -104,15 +127,16 @@ function resolveJs(source, filePath, context) {
         if (!matches) continue;
         const captured = pattern.wildcard ? specifier.slice(pattern.prefix.length, specifier.length - pattern.suffix.length) : "";
         for (const target of pattern.targets) {
-          const found = resolveJsPath(joinInRoot(base, target.replace("*", () => captured)), context.paths, order);
+          const found = resolveJsPath(joinInRoot(base, target.replace("*", () => captured)), context, order);
           if (found) return [found];
         }
       }
       if (hasBaseUrl) {
-        const found = resolveJsPath(joinInRoot(base, specifier), context.paths, order);
+        const found = resolveJsPath(joinInRoot(base, specifier), context, order);
         if (found) return [found];
       }
     }
+    if (!project.inherits) break;
   }
   return [];
 }

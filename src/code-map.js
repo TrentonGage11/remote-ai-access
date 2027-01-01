@@ -6,7 +6,7 @@ import { CODE_MAP_CONFIG_NAME, linkCodeMapEntries } from "./code-map-links.js";
 const DEFAULT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".rb", ".php"]);
 const IGNORED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build", "coverage"]);
 const MAX_FILE_BYTES = 1024 * 1024;
-const MAX_CONFIG_FILES = 200;
+const MAX_CONFIG_FILES = 1000;
 const MAX_CONFIG_BYTES = 64 * 1024;
 const BUILTIN_MODULES = new Set([
   "assert", "buffer", "child_process", "crypto", "events", "fs", "http", "https", "net", "os", "path", "process", "stream", "tls", "url", "util", "worker_threads", "zlib"
