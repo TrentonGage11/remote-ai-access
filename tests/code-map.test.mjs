@@ -252,3 +252,23 @@ test("code map follows TypeScript and Python when two files match one import", a
   assert.deepEqual(file("main.js").linksTo, ["util.js"]);
   assert.deepEqual(file("run.py").linksTo, ["foo/__init__.py"]);
 });
+
+test("code map keeps sibling TypeScript configs apart", async () => {
+  const alias = 'import util from "@/util";\n';
+  const config = (folder, rest = {}) => JSON.stringify({ compilerOptions: { paths: { "@/*": [`./${folder}/*`] } }, include: [folder], ...rest });
+  const { file } = await mapOf({
+    "tsconfig.client.json": config("client"), "client/main.ts": alias, "client/util.ts": "",
+    "tsconfig.server.json": config("server", { include: ["server/**/*.ts"], exclude: ["server/old"] }), "server/main.ts": alias, "server/deep/main.ts": alias, "server/util.ts": "",
+    "tsconfig.tools.json": '{ "files": ["tools/run.ts"] }', "tools/run.ts": alias,
+    "server/old/main.ts": alias, "other/main.ts": alias,
+    "app/tsconfig.json": '{ "files": [], "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }',
+    "app/tsconfig.app.json": '{ "include": ["src"] }', "app/src/main.ts": alias, "app/src/util.ts": "",
+    "one/tsconfig.json": config("src"), "one/src/util.ts": "", "one/tests/main.ts": alias
+  });
+  assert.deepEqual(file("client/main.ts").linksTo, ["client/util.ts"]);
+  assert.deepEqual(file("server/main.ts").linksTo, ["server/util.ts"]);
+  assert.deepEqual(file("server/deep/main.ts").linksTo, ["server/util.ts"]);
+  for (const outside of ["tools/run.ts", "server/old/main.ts", "other/main.ts"]) assert.deepEqual(file(outside).linksTo, []);
+  assert.deepEqual(file("app/src/main.ts").linksTo, ["app/src/util.ts"]);
+  assert.deepEqual(file("one/tests/main.ts").linksTo, ["one/src/util.ts"]);
+});
