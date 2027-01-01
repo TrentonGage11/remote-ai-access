@@ -256,7 +256,9 @@ body.command-palette-open { overflow: hidden; }
 #taskList .mission-item { flex-wrap: wrap; justify-content: flex-start; }
 #taskList .mission-task > div { flex-basis: 100%; }
 .mission-run-box { margin: .85rem 0; padding: .75rem; border: 1px solid var(--line); border-radius: 10px; }
-#answerBox { margin-bottom: .85rem; }
+#answerBox, #repeatBox { margin-bottom: .85rem; }
+#repeatBox .btn { margin-left: auto; }
+.mission-run-fields label[hidden] { display: none; }
 .mission-run-box summary { cursor: pointer; font-weight: 700; }
 .mission-run-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; }
 .mission-answer { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }

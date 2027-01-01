@@ -56,12 +56,19 @@ function renderGoals() {
   }).join("") : `<div class="mission-empty">Create a goal to give agent work a shared direction.</div>`;
 }
 
+function repeatLabel(repeat) {
+  if (!repeat?.enabled) return "";
+  if (repeat.kind === "daily") return `Repeats every day at ${repeat.dailyTime} (${repeat.timeZone})`;
+  const hours = repeat.intervalMinutes / 60;
+  return Number.isInteger(hours) ? `Repeats every ${hours === 1 ? "hour" : `${hours} hours`}` : `Repeats every ${repeat.intervalMinutes} minutes`;
+}
+
 function statusSelect(task) {
   return `<select class="mission-status" data-task-id="${esc(task.id)}" aria-label="Status of ${esc(task.title)}">${TASK_STATUSES.map((status) => `<option value="${status}"${task.status === status ? " selected" : ""}>${esc(statusLabel(status))}</option>`).join("")}</select>`;
 }
 
 function taskItem(task) {
-  const facts = [task.agentName || `${task.role}, unassigned`, task.goalName, task.waitingForAnswer ? "waiting for your answer" : "", task.runCount ? plural(task.runCount, "run") : ""].filter(Boolean);
+  const facts = [task.agentName || `${task.role}, unassigned`, task.goalName, task.waitingForAnswer ? "waiting for your answer" : "", task.runCount ? plural(task.runCount, "run") : "", repeatLabel(task.repeat)].filter(Boolean);
   const closed = CLOSED_STATUSES.includes(task.status);
   const canStart = !closed && !task.activeRuns;
   const main = task.waitingForAnswer ? "Answer" : canStart ? "Start run" : "";
@@ -76,7 +83,7 @@ function renderTasks(jobs, schedules) {
   // Linked runs already show on their task.
   const other = [
     ...jobs.filter((job) => !job.missionTaskId).map((job) => ({ title: job.recovery?.prompt || job.id, status: job.status, meta: `job · ${relativeTime(job.updatedAt || job.createdAt)}` })),
-    ...schedules.map((schedule) => ({ title: schedule.name, status: schedule.enabled ? "scheduled" : "paused", meta: `recipe · ${schedule.kind}` }))
+    ...schedules.filter((schedule) => !schedule.missionTaskId).map((schedule) => ({ title: schedule.name, status: schedule.enabled ? "scheduled" : "paused", meta: `recipe · ${schedule.kind}` }))
   ].slice(0, 12).map((item) => `<div class="mission-item"><div><strong>${esc(String(item.title).slice(0, 120))}</strong><p>${esc(item.meta)}</p></div><span class="mission-badge">${esc(item.status)}</span></div>`).join("");
   $("taskStats").innerHTML = `<span>${open.length} open</span><span>${jobs.filter((job) => ["running", "starting", "checkpointing"].includes(job.status)).length} running</span><span>${schedules.filter((item) => item.enabled).length} scheduled</span>`;
   $("taskList").innerHTML = open.map(taskItem).join("") + other
@@ -143,6 +150,7 @@ function renderThread(task) {
   $("threadPrompt").textContent = task.prompt;
   $("threadChat").href = `index.html?missionTask=${encodeURIComponent(task.id)}`;
   renderAnswerBox(task);
+  renderRepeatBox(task.repeat);
   renderRunBox(task);
   // Redraw only for news or a new minute, so selected text and scroll positions last.
   const shown = JSON.stringify([task.id, task.thread, Math.floor(Date.now() / 60000)]);
@@ -173,6 +181,26 @@ function renderAnswerBox(task) {
   $("answerText").value = "";
 }
 
+function renderRepeatBox(repeat) {
+  $("repeatBox").hidden = !repeat;
+  if (!repeat) return;
+  const when = (value) => new Date(value).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  $("repeatText").textContent = repeatLabel(repeat) || "Repeat is off";
+  $("repeatMeta").textContent = [
+    repeat.enabled && repeat.nextRunAt ? `Next: ${when(repeat.nextRunAt)}` : "",
+    `${repeat.provider} · ${repeat.model} · ${repeat.toolProfile} tools`,
+    repeat.lastSkipReason ? `Skipped ${when(repeat.lastSkippedAt)}: ${repeat.lastSkipReason}` : ""
+  ].filter(Boolean).join(" · ");
+}
+function renderRunWhen() {
+  const when = $("runWhen").value;
+  $("runHoursField").hidden = when !== "interval";
+  $("runTimeField").hidden = when !== "daily";
+  $("runHours").disabled = when !== "interval";
+  $("runTime").required = when === "daily";
+  $("runStart").textContent = when === "once" ? "Start run" : "Save repeat";
+}
+
 function renderRunBox(task) {
   const agent = state.agents.find((item) => item.id === task.agentId);
   const closed = CLOSED_STATUSES.includes(task.status);
@@ -185,6 +213,7 @@ function renderRunBox(task) {
   $("runStart").disabled = agent?.status === "paused" || !providers.length;
 }
 
+function localTimeZone() { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; }
 function readRunSettings() {
   try { return JSON.parse(localStorage.getItem(RUN_SETTINGS_KEY) || "{}") || {}; } catch { return {}; }
 }
@@ -244,6 +273,8 @@ async function openThread(taskId, startRun = false) {
   state.openTaskId = taskId;
   state.waitingRun = null;
   $("runInstructions").value = "";
+  $("runWhen").value = "once";
+  renderRunWhen();
   $("runBox").open = startRun;
   $("threadError").textContent = "";
   $("threadText").value = "";
@@ -317,13 +348,23 @@ $("threadForm").addEventListener("submit", async (event) => {
   const type = event.submitter?.value === "blocker" ? "blocker" : "note";
   if (await changeThread("/thread", "POST", { type, text: $("threadText").value.trim() })) $("threadText").value = "";
 });
+$("runWhen").addEventListener("change", renderRunWhen);
+$("runZone").textContent = `Time of day (${localTimeZone()})`;
+$("repeatStop").addEventListener("click", () => threadAction((taskId) => api(`/api/mission-control/tasks/${encodeURIComponent(taskId)}/repeat`, "DELETE")));
 $("runProvider").addEventListener("change", () => renderRunModels());
 $("runForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const settings = { provider: $("runProvider").value, model: $("runModel").value, toolProfile: $("runTools").value };
   localStorage.setItem(RUN_SETTINGS_KEY, JSON.stringify(settings));
   $("runStart").disabled = true;
-  const started = await threadAction((taskId) => api(`/api/mission-control/tasks/${encodeURIComponent(taskId)}/runs`, "POST", { ...settings, instructions: $("runInstructions").value.trim() }));
+  const when = $("runWhen").value;
+  const request = { ...settings, instructions: $("runInstructions").value.trim() };
+  const started = await threadAction((taskId) => {
+    const path = `/api/mission-control/tasks/${encodeURIComponent(taskId)}`;
+    if (when === "once") return api(`${path}/runs`, "POST", request);
+    const timing = when === "interval" ? { intervalMinutes: Number($("runHours").value) * 60 } : { dailyTime: $("runTime").value, timeZone: localTimeZone() };
+    return api(`${path}/repeat`, "PUT", { ...request, kind: when, ...timing });
+  });
   if (started) { $("runInstructions").value = ""; $("runBox").open = false; }
   else $("runStart").disabled = false;
 });
