@@ -24,11 +24,14 @@ import {
   assertGitBranchName,
   assertGitRemoteName,
   assertGitRevision,
+  archiveEntryLimitWarning,
   assertSafeArchiveEntryNames,
   decodeCookieValue,
   listProjectTestFiles,
   listUnpackedFiles,
   userContentHeaders,
+  unzipLiteralPattern,
+  zipinfoLineEntryName,
   zipinfoLineIsSymbolicLink
 } from "./input-guards.js";
 import {
@@ -131,7 +134,7 @@ import {
   publicShareAnalytics,
   recordShareActivity
 } from "./share-analytics.js";
-import { buildAutomaticGitAddArgs, isManagedGitPath, isNothingToCommit, normalizeGitChangePaths, parseGitStatusPorcelain } from "./git-change-center.js";
+import { MANAGED_GIT_PATHS, buildAutomaticGitAddArgs, isManagedGitPath, isNothingToCommit, isOnlyIgnoredPathsFailure, normalizeGitChangePaths, parseGitStatusPorcelain } from "./git-change-center.js";
 import { appendMetricSample, calculateCpuPercent, summarizeRuntimeSample } from "./runtime-monitor.js";
 import { addTokenUsage, aggregateUsage, estimateUsageCost, normalizeTokenUsage } from "./usage-ledger.js";
 import {
@@ -2102,7 +2105,9 @@ async function commitSandboxSnapshot(message, paths = []) {
   const sandboxRoot = getSandboxRoot();
   const scopedPaths = [...new Set(paths.map((item) => String(item || "").trim()).filter(Boolean))];
   return enqueueWorkspaceGitOperation(async () => {
-    await runGitCommand(sandboxRoot, buildAutomaticGitAddArgs(scopedPaths));
+    // An ignored file is saved in the workspace but stays out of the snapshot.
+    const added = await runGitCommand(sandboxRoot, buildAutomaticGitAddArgs(scopedPaths), true);
+    if (added.code && !isOnlyIgnoredPathsFailure(added)) throw new Error(added.stderr || "git add failed");
     const result = await runGitCommand(sandboxRoot, ["commit", "-m", message], true);
     const nothingToCommit = isNothingToCommit(result);
     if (!nothingToCommit && result.code && result.code !== 0) {
@@ -4316,6 +4321,16 @@ async function writeWorkspaceZip(archive, cwd, target, timeout, otherExclusions 
   await execFileAsync("zip", args, { cwd, timeout });
 }
 
+/** Says when the finished archive is too large for import; "" if it can't tell. */
+async function workspaceZipWarning(archive) {
+  try {
+    const { stdout } = await execFileAsync("unzip", ["-Z", "-h", archive], { timeout: 60000 });
+    return archiveEntryLimitWarning(Number(/number of entries: (\d+)/.exec(stdout)?.[1]));
+  } catch {
+    return "";
+  }
+}
+
 async function zipSandboxPath(sourcePath, archivePath) {
   const { absolute: sourceAbs, rel: sourceRel } = resolveSandboxPath(sourcePath || "");
   const sourceStat = await fsp.stat(sourceAbs);
@@ -4324,7 +4339,8 @@ async function zipSandboxPath(sourcePath, archivePath) {
   await fsp.mkdir(path.dirname(archiveAbs), { recursive: true });
 
   const cwd = sourceStat.isDirectory() ? sourceAbs : path.dirname(sourceAbs);
-  const includeTarget = sourceStat.isDirectory() ? "." : path.basename(sourceAbs);
+  // "./" keeps a name that starts with "-" from being read as an option.
+  const includeTarget = sourceStat.isDirectory() ? "." : `./${path.basename(sourceAbs)}`;
   const previousArchive = path.relative(cwd, archiveAbs).split(path.sep).join("/");
   const archiveExclusions = previousArchive && previousArchive !== ".." &&
     !previousArchive.startsWith("../") && !path.isAbsolute(previousArchive)
@@ -4332,10 +4348,12 @@ async function zipSandboxPath(sourcePath, archivePath) {
     : [];
   const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "raa-workspace-export-"));
   const tempArchive = path.join(tempDir, "export.zip");
+  let warning = "";
   try {
     try {
       // Start fresh so entries from an earlier export cannot survive zip's update mode.
       await writeWorkspaceZip(tempArchive, cwd, includeTarget, 120000, archiveExclusions);
+      warning = await workspaceZipWarning(tempArchive);
     } catch (error) {
       throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
     }
@@ -4355,7 +4373,7 @@ async function zipSandboxPath(sourcePath, archivePath) {
   }
 
   await commitSandboxSnapshot(`zip ${sourceRel || "."} -> ${archiveRel}`);
-  return { ok: true, sourcePath: sourceRel, archivePath: archiveRel };
+  return { ok: true, sourcePath: sourceRel, archivePath: archiveRel, ...(warning ? { warning } : {}) };
 }
 
 function makeDownloadArchiveName(sourceRel) {
@@ -4368,10 +4386,10 @@ async function createDirectoryDownloadZip(sourceAbs, sourceRel) {
   const zipName = makeDownloadArchiveName(sourceRel);
   const zipPath = path.join(tempDir, zipName);
   const cwd = sourceRel ? path.dirname(sourceAbs) : sourceAbs;
-  const includeTarget = sourceRel ? path.basename(sourceAbs) : ".";
+  const includeTarget = sourceRel ? `./${path.basename(sourceAbs)}` : ".";
   try {
     await writeWorkspaceZip(zipPath, cwd, includeTarget, 300000);
-    return { zipPath, zipName, tempDir };
+    return { zipPath, zipName, tempDir, warning: await workspaceZipWarning(zipPath) };
   } catch (error) {
     await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     throw new Error(`zip command failed. Ensure 'zip' is installed. ${String(error?.stderr || error?.message || "")}`.trim());
@@ -4387,6 +4405,8 @@ async function unzipSandboxArchive(archivePath, targetPath) {
   // files are then copied into the workspace, each through the same path
   // checks as any other file write.
   const stagingDir = await fsp.mkdtemp(path.join(os.tmpdir(), "remote-ai-unzip-"));
+  const skipped = [];
+  const renamed = [];
   try {
     const runUnzip = async (args, timeout) => {
       try {
@@ -4398,14 +4418,33 @@ async function unzipSandboxArchive(archivePath, targetPath) {
     const names = String((await runUnzip(["-Z1", archiveAbs], 60000)).stdout || "").split(/\r?\n/).filter(Boolean);
     assertSafeArchiveEntryNames(names);
     const details = String((await runUnzip(["-Z", "-s", archiveAbs], 60000)).stdout || "").split(/\r?\n/);
-    if (details.some(zipinfoLineIsSymbolicLink)) throw new Error("archive contains a symbolic link");
-    await runUnzip(["-o", "-q", archiveAbs, "-d", stagingDir], 120000);
+    // Links are never unpacked. listUnpackedFiles still refuses the archive if
+    // one gets through.
+    const links = details.filter(zipinfoLineIsSymbolicLink).map(zipinfoLineEntryName);
+    if (links.some((name) => !name) || links.join("").length > 512 * 1024) throw new Error("archive contains a symbolic link");
+    for (const name of links) skipped.push({ path: name, reason: "symbolic link" });
+    if (names.length > links.length) {
+      const exclusions = links.length > 0 ? ["-x", ...links.map(unzipLiteralPattern)] : [];
+      await runUnzip(["-o", "-q", archiveAbs, ...exclusions, "-d", stagingDir], 120000);
+    }
 
     const files = await listUnpackedFiles(stagingDir);
     const joinTarget = (rel) => (targetRel ? `${targetRel}/${rel}` : rel);
-    for (const rel of files) resolveSandboxPath(joinTarget(rel));
+    const destinations = new Map();
+    for (const [index, rel] of files.entries()) {
+      // Path checks are synchronous: let other requests in between.
+      if (index % 500 === 499) await new Promise((resolve) => setImmediate(resolve));
+      const destination = path.posix.normalize(resolveSandboxPath(joinTarget(rel)).rel);
+      if (MANAGED_GIT_PATHS.includes(destination.split("/")[0])) {
+        skipped.push({ path: rel, reason: "managed by the server" });
+        continue;
+      }
+      if (destinations.has(destination)) throw new Error(`two archive entries would both be written to ${destination}`);
+      destinations.set(destination, rel);
+      if (destination !== path.posix.normalize(joinTarget(rel))) renamed.push({ from: rel, to: destination });
+    }
     await fsp.mkdir(targetAbs, { recursive: true });
-    for (const rel of files) {
+    for (const rel of destinations.values()) {
       const { absolute } = resolveSandboxPath(joinTarget(rel));
       await fsp.mkdir(path.dirname(absolute), { recursive: true });
       await fsp.copyFile(path.join(stagingDir, rel), resolveSandboxPath(joinTarget(rel)).absolute);
@@ -4415,7 +4454,13 @@ async function unzipSandboxArchive(archivePath, targetPath) {
   }
 
   await commitSandboxSnapshot(`unzip ${archiveRel} -> ${targetRel}`);
-  return { ok: true, archivePath: archiveRel, targetPath: targetRel };
+  return {
+    ok: true,
+    archivePath: archiveRel,
+    targetPath: targetRel,
+    ...(skipped.length > 0 ? { skippedCount: skipped.length, skipped: skipped.slice(0, 50) } : {}),
+    ...(renamed.length > 0 ? { renamedCount: renamed.length, renamed: renamed.slice(0, 50) } : {})
+  };
 }
 
 function getAllowedTerminalCommands() {
@@ -5670,9 +5715,21 @@ function isManagedBundlePath(rel) {
 async function collectWorkspaceBundleFiles(paths = []) {
   const requested = Array.isArray(paths) && paths.length > 0 ? paths : [""];
   const files = [];
+  const skipped = [];
+  const visited = new Set();
   let totalBytes = 0;
+  // Restore reads paths through normalizeSandboxRelativePath, so a name that it
+  // changes or refuses (outer spaces, a backslash, "C:") cannot be carried.
+  const isPortable = (rel) => {
+    try { return normalizeSandboxRelativePath(rel) === rel; } catch { return false; }
+  };
   async function visit(relativePath) {
-    const { absolute, rel } = resolveSandboxPath(relativePath);
+    const resolved = resolveSandboxPath(relativePath);
+    const absolute = resolved.absolute;
+    const rel = path.posix.normalize(resolved.rel || ".").replace(/^\.$/, "");
+    // Overlapping selections such as "src" and "src/app.js" hold a file once.
+    if (visited.has(rel)) return;
+    visited.add(rel);
     // Restore refuses these, so a bundle that held them could not be restored.
     if (isManagedBundlePath(rel.replaceAll("\\", "/"))) return;
     await assertNoSymlinkAncestors(absolute);
@@ -5685,18 +5742,23 @@ async function collectWorkspaceBundleFiles(paths = []) {
       if (stat.size > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error(`bundle file is too large: ${rel}`);
       if (totalBytes + stat.size > WORKSPACE_BUNDLE_MAX_BYTES) throw new Error(`bundle exceeds ${WORKSPACE_BUNDLE_MAX_BYTES} bytes`);
       totalBytes += stat.size;
-      files.push({ path: rel, content: await fsp.readFile(absolute) });
+      files.push({ path: rel, content: await fsp.readFile(absolute), executable: Boolean(stat.mode & 0o100) });
       return;
     }
     if (!stat.isDirectory()) return;
     const entries = await fsp.readdir(absolute, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.name.toLowerCase() === ".git" || entry.name === ".audit-log.jsonl") continue;
-      await visit(path.join(rel, entry.name));
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (isManagedBundlePath(child)) continue;
+      if (entry.isSymbolicLink()) skipped.push({ path: child, reason: "symbolic link" });
+      else if (!entry.isFile() && !entry.isDirectory()) skipped.push({ path: child, reason: "not a regular file" });
+      else if (!isPortable(child) || (entry.name.includes("\uFFFD") && !fs.existsSync(path.join(absolute, entry.name)))) skipped.push({ path: child, reason: "unsupported name" });
+      else await visit(child);
     }
   }
   for (const item of requested) await visit(String(item || ""));
-  return { files, totalBytes };
+  return { files, totalBytes, skipped };
 }
 
 async function encryptWorkspaceBundle(bundle, password) {
@@ -11872,7 +11934,8 @@ app.get("/api/files/download", async (req, res) => {
     const { absolute, rel } = resolveSandboxPath(req.query.path || "");
     const stat = await fsp.stat(absolute);
     if (stat.isDirectory()) {
-      const { zipPath, zipName, tempDir } = await createDirectoryDownloadZip(absolute, rel);
+      const { zipPath, zipName, tempDir, warning } = await createDirectoryDownloadZip(absolute, rel);
+      if (warning) res.setHeader("X-Archive-Warning", warning);
       await appendAuditLog(req, "download-directory", { path: rel || ".", archive: zipName });
       return res.download(zipPath, zipName, async (error) => {
         await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -12407,7 +12470,7 @@ app.post("/api/files/snapshots", async (req, res) => {
 
 app.post("/api/files/bundles/export", async (req, res) => {
   try {
-    const { files, totalBytes } = await collectWorkspaceBundleFiles(req.body?.paths);
+    const { files, totalBytes, skipped } = await collectWorkspaceBundleFiles(req.body?.paths);
     const includeGitHistory = Boolean(req.body?.includeGitHistory);
     const includeMetadata = Boolean(req.body?.includeMetadata || includeGitHistory);
     const metadata = includeMetadata ? {
@@ -12418,7 +12481,8 @@ app.post("/api/files/bundles/export", async (req, res) => {
           && resourceOwnerAllowed(req, { ownerSub: entry.ownerSub });
       }),
       recipes: [...agentRecipeScheduleStore.values()]
-        .filter((schedule) => schedule.workspaceCode === getWorkspaceContext().code && resourceOwnerAllowed(req, schedule))
+        // A repeating board task belongs to the board, which a bundle does not hold.
+        .filter((schedule) => !schedule.missionTaskId && schedule.workspaceCode === getWorkspaceContext().code && resourceOwnerAllowed(req, schedule))
         .map(({ timer, gitState, ...schedule }) => schedule),
       gitBundle: includeGitHistory
         ? await exportGitHistory((args) => runGit(args, true), { maxBytes: WORKSPACE_BUNDLE_MAX_BYTES - totalBytes })
@@ -12431,12 +12495,12 @@ app.post("/api/files/bundles/export", async (req, res) => {
       version: 1,
       workspaceCode: getWorkspaceContext().code,
       createdAt: new Date().toISOString(),
-      files: files.map((item) => ({ path: item.path, bytes: item.content.length, content: item.content.toString("base64") })),
+      files: files.map((item) => ({ path: item.path, bytes: item.content.length, ...(item.executable ? { executable: true } : {}), content: item.content.toString("base64") })),
       metadata
     };
     const bundleText = await encryptWorkspaceBundle(bundle, req.body?.password);
-    await appendAuditLog(req, "workspace-bundle-export", { count: files.length, bytes: totalBytes });
-    return res.json({ ok: true, filename: `workspace-${getWorkspaceContext().code}.raa-bundle`, count: files.length, bytes: totalBytes, metadata: metadata ? { snapshots: metadata.snapshots.length, audit: metadata.audit.length, recipes: metadata.recipes.length, gitHistory: Boolean(metadata.gitBundle?.content), gitHistorySkipped: metadata.gitBundle?.skipped || false, gitHistoryReason: metadata.gitBundle?.reason || null } : null, bundle: bundleText });
+    await appendAuditLog(req, "workspace-bundle-export", { count: files.length, bytes: totalBytes, skipped: skipped.length });
+    return res.json({ ok: true, filename: `workspace-${getWorkspaceContext().code}.raa-bundle`, count: files.length, bytes: totalBytes, skippedCount: skipped.length, skipped: skipped.slice(0, 50), metadata: metadata ? { snapshots: metadata.snapshots.length, audit: metadata.audit.length, recipes: metadata.recipes.length, gitHistory: Boolean(metadata.gitBundle?.content), gitHistorySkipped: metadata.gitBundle?.skipped || false, gitHistoryReason: metadata.gitBundle?.reason || null } : null, bundle: bundleText });
   } catch (error) {
     return res.status(400).json({ error: String(error?.message || "Failed to export workspace bundle") });
   }
@@ -12505,16 +12569,22 @@ app.post("/api/files/bundles/restore", async (req, res) => {
         if (exists && !existing.isFile()) throw new Error(`restore target is not a regular file: ${rel}`);
         if (exists && conflict === "skip") { skipped.push(rel); continue; }
         if (exists && conflict === "fail") throw new Error(`restore conflict at ${rel}`);
-        if (exists) originals.set(rel, await fsp.readFile(absolute));
+        if (exists) originals.set(rel, { content: await fsp.readFile(absolute), mode: existing.mode & 0o777 });
         await fsp.mkdir(path.dirname(absolute), { recursive: true });
         // Listed before the write so that a half-written file is rolled back too.
         restored.push(rel);
         await fsp.writeFile(absolute, Buffer.from(item.content, "base64"));
+        if (item.executable === true) {
+          // Executable for whoever can read it, so the server's umask still counts.
+          const { mode } = await fsp.stat(absolute);
+          await fsp.chmod(absolute, (mode & 0o777) | ((mode & 0o444) >> 2));
+        }
       }
     } catch (error) {
       for (const rel of restored) {
         const { absolute } = resolveSandboxPath(rel);
-        if (originals.has(rel)) await fsp.writeFile(absolute, originals.get(rel)).catch(() => {});
+        const original = originals.get(rel);
+        if (original) await fsp.writeFile(absolute, original.content).then(() => fsp.chmod(absolute, original.mode)).catch(() => {});
         else await fsp.rm(absolute, { force: true }).catch(() => {});
       }
       if (gitHistory && !gitHistory.alreadyImported) {

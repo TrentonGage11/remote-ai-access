@@ -1,5 +1,5 @@
 const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
-const MANAGED_GIT_PATHS = [".audit-log.jsonl", ".cache", ".upload-sessions"];
+export const MANAGED_GIT_PATHS = [".audit-log.jsonl", ".cache", ".upload-sessions"];
 const GENERATED_GIT_DIRECTORY_NAMES = new Set(["__pycache__"]);
 
 export function isManagedGitPath(value) {
@@ -10,8 +10,16 @@ export function isManagedGitPath(value) {
 
 export function buildAutomaticGitAddArgs(paths = []) {
   const scopedPaths = [...new Set(paths.map((item) => String(item || "").trim()).filter(Boolean))];
-  if (scopedPaths.length > 0) return ["add", "-A", "--", ...scopedPaths];
+  // Literal: a file name such as "[id].tsx" or ":!a" must not act as a pattern.
+  if (scopedPaths.length > 0) return ["add", "-A", "--", ...scopedPaths.map((item) => `:(literal)${item}`)];
   return ["add", "-A", "--", ".", ...MANAGED_GIT_PATHS.map((managedPath) => `:!${managedPath}`), ":!**/__pycache__", ":!**/__pycache__/**"];
+}
+
+/** Git stages the other paths of an `add`, but still fails, when one of them is ignored. */
+export function isOnlyIgnoredPathsFailure(result) {
+  const lines = String(result?.stderr || "").split(/\r?\n/);
+  return lines.some((line) => /^The following paths are ignored by one of your \.gitignore files:/.test(line))
+    && !lines.some((line) => /^(?:fatal|error):/.test(line));
 }
 
 export function isNothingToCommit(result) {
