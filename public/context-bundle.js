@@ -237,7 +237,7 @@ export function planContextImport(existing, notes) {
     if (!match) return { note, action: "new", selected: note.warnings.length === 0 };
     claimed.add(match.id);
     const action = entryKey(match) === entryKey(note) ? "same" : "update";
-    return { note, action, targetId: match.id, selected: false };
+    return { note, action, targetId: match.id, targetKey: entryKey(match), selected: false };
   });
 }
 
@@ -247,10 +247,10 @@ export function applyContextImport(existing, items, { maxEntries, createId }) {
   let added = 0;
   let updated = 0;
   let leftOut = 0;
-  for (const { note, action, targetId } of items) {
+  for (const { note, action, targetId, targetKey } of items) {
     if (action === "same") continue;
     const values = { label: note.label, content: note.content, enabled: note.enabled, disabledLines: note.disabledLines };
-    const index = action === "update" ? entries.findIndex((entry) => entry.id === targetId && entry.label === note.label) : -1;
+    const index = action === "update" ? entries.findIndex((entry) => entry.id === targetId && entryKey(entry) === targetKey) : -1;
     if (index >= 0) { entries[index] = { ...entries[index], ...values }; updated += 1; }
     else if (entries.length < maxEntries) { entries.push({ id: createId(), ...values }); added += 1; }
     else leftOut += 1;

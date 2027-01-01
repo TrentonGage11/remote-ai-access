@@ -83,6 +83,9 @@ test("imports add or update only what was chosen and respect the limit", () => {
   assert.deepEqual([result.added, result.updated, result.leftOut], [1, 1, 1]);
   assert.deepEqual(result.entries.map((item) => [item.id, item.content]), [["id-Deploy", "new"], ["id-Style", "tabs"], ["n1", "1"]]);
   assert.equal(existing[0].content, "old");
+  // The entry was edited after the preview: keep the edit and add the note beside it.
+  const edited = applyContextImport([{ ...existing[0], content: "newer" }], [plan[0]], options);
+  assert.deepEqual(edited.entries.map((item) => item.content), ["newer", "new"]);
   // The entry was removed after the preview: add the note instead of losing it.
   assert.equal(applyContextImport([], [plan[0]], options).added, 1);
 });

@@ -230,6 +230,7 @@ let activeWorkspaceCode = "default";
 let currentTraceId = "";
 let failedRetryTarget = { chatId: "", messageId: "" };
 let contextScope = "chat";
+let contextImportChatId = "";
 let lastContextDirectiveCount = 0;
 let operationsHealthState = "not checked";
 let agentQueuePaused = false;
@@ -2536,6 +2537,10 @@ function renderContextPanel() {
   }
 
   const scope = getContextScope();
+  if (contextImportChatId && contextImportChatId !== getActiveChat().id) {
+    closeContextImport();
+    setContextStatus("Import cancelled because you switched chats.");
+  }
   if (contextManagerSummaryEl) {
     const chatCount = getChatContextEntries(getActiveChat()).length;
     const globalCount = loadGlobalContextEntries().length;
@@ -2632,6 +2637,7 @@ function exportContextEntries() {
 }
 
 function closeContextImport() {
+  contextImportChatId = "";
   if (!contextImportPreviewEl) return;
   contextImportPreviewEl.hidden = true;
   contextImportPreviewEl.replaceChildren();
@@ -2710,6 +2716,7 @@ function renderContextImport(plan, skipped, scope, chatId) {
   }
   contextImportPreviewEl.append(list, actions);
   contextImportPreviewEl.hidden = false;
+  contextImportChatId = scope === "chat" ? chatId : "";
 }
 
 async function previewContextImport(files) {
@@ -2719,6 +2726,10 @@ async function previewContextImport(files) {
   setContextStatus("Reading notes...");
   try {
     const { notes, skipped } = await readContextFiles(files);
+    if (getContextScope() !== scope || (scope === "chat" && getActiveChat().id !== chatId)) {
+      setContextStatus("Import cancelled because you switched chats or scope.");
+      return;
+    }
     if (!notes.length) {
       setContextStatus(`No notes found.${skipped.length ? ` ${skipped[0].path}: ${skipped[0].reason}.` : ""}`);
       return;
