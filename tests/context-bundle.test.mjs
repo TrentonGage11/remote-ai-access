@@ -32,6 +32,17 @@ test("exported context comes back exactly the same", async () => {
   assert.equal(new Set(files.map((file) => file.path)).size, files.length);
 });
 
+test("a backup matches its entries whatever their label or text looks like", async () => {
+  const entries = [
+    entry("Build  steps", "a"), entry("x".repeat(300), "b"), entry("one\ttwo\u2028three\nfour", "c"),
+    entry("Windows", "a\r\nb\r\n"), entry("Shortened", "a\nb", { disabledLines: [7, 1, 0] })
+  ];
+  const { notes } = await readContextFiles([asFile("context.zip", buildContextBundle(entries, "all chats"))]);
+  assert.deepEqual(notes.map((note) => note.label), entries.map((item) => item.label));
+  assert.deepEqual(notes.map((note) => note.content), entries.map((item) => item.content));
+  assert.ok(planContextImport(entries, notes).every((item) => item.action === "same"));
+});
+
 test("only exports notes that can be imported again", async () => {
   const content = "abcdefgh\n".repeat(20_000);
   assert.equal(canExportContext(entry("Long", content)), true);

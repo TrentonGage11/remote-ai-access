@@ -137,7 +137,7 @@ function parseScalar(raw) {
 function parseFrontmatter(lines) {
   const values = new Map();
   for (let index = 0; index < lines.length; index += 1) {
-    const match = lines[index].match(/^([A-Za-z_][\w-]*):(?:\s+(.*)|\s*)$/);
+    const match = lines[index].match(/^([A-Za-z_][\w-]*):(?:\s+([^\n]*)|\s*)$/);
     if (!match) continue;
     const raw = match[2] || "";
     const block = raw.match(/^([|>])[+-]?\d?\s*$/);
@@ -166,7 +166,9 @@ export function parseContextNote(path, text, now = Date.now()) {
   const source = text.replace(/^\uFEFF/, "");
   const front = source.match(/^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/);
   const values = front ? parseFrontmatter((front[1] || "").split(/\r?\n/)) : new Map();
-  let content = (front ? source.slice(front[0].length).replace(/^\r?\n/, "") : source).replace(/\r\n/g, "\n");
+  let content = (front ? source.slice(front[0].length).replace(/^\r?\n/, "") : source);
+  // Exported notes keep their text as it was; files with Windows line endings throughout are converted.
+  if (!front || front[0].includes("\r")) content = content.replace(/\r\n/g, "\n");
   if (content.endsWith("\n")) content = content.slice(0, -1);
   if (!content.trim()) return null;
   const status = values.get("status") || "";
@@ -174,9 +176,11 @@ export function parseContextNote(path, text, now = Date.now()) {
   if (isStale(values.get("stale_after"), now)) warnings.push("past its review date");
   if (status && status !== "stable") warnings.push(`marked ${status.slice(0, 40)}`);
   const lineCount = content.split("\n").length;
+  // A given title is kept as it is, so an exported entry still matches its saved one.
+  const fileLabel = fileName.replace(/\.md$/i, "").replace(/[-_\s]+/g, " ");
   return {
     path,
-    label: (values.get("title") || fileName.replace(/\.md$/i, "").replace(/[-_]+/g, " ")).replace(/\s+/g, " ").trim().slice(0, 200) || "Untitled context",
+    label: (values.get("title") || "").trim() || fileLabel.trim() || "Untitled context",
     content,
     enabled: values.get("x-raia-enabled") !== "false",
     disabledLines: [...new Set((values.get("x-raia-disabled-lines") || "").match(/\d+/g) || [])].map(Number).filter((line) => line < lineCount),
@@ -235,7 +239,12 @@ export async function readContextFiles(files) {
   return { notes, skipped };
 }
 
-const entryKey = (entry) => JSON.stringify([entry.label, entry.content, entry.enabled !== false, entry.disabledLines || []]);
+function entryKey(entry) {
+  // Saved entries can still list lines that were deleted later; those have no effect.
+  const lineCount = entry.content.split("\n").length;
+  const disabledLines = (entry.disabledLines || []).filter((line) => line < lineCount).sort((left, right) => left - right);
+  return JSON.stringify([entry.label, entry.content, entry.enabled !== false, disabledLines]);
+}
 
 // Compares notes with the saved entries: new, update (same label, other content) or same.
 export function planContextImport(existing, notes) {
