@@ -234,3 +234,12 @@ test("a question keeps what is needed to answer it, and clears once answered", (
   run(db, "queued");
   assert.deepEqual([record().questionId, record().questionDetails, record().choices], ["", "", []]);
 });
+
+test("a question saved without its choices takes them from the live job", () => {
+  const db = makeDb();
+  run(db, "needs_input", { question: { prompt: "Which?" } });
+  const question = { id: "q-1", prompt: "Which?", details: "Pick one", choices: ["a", "b"] };
+  const shown = (findJob) => describeMissionTask(db.tasks[0], [], findJob).thread.find((entry) => entry.type === "run").run;
+  assert.deepEqual([shown(() => ({ question })).questionId, shown(() => ({ question })).choices], ["q-1", ["a", "b"]]);
+  assert.equal(shown(() => undefined).question, "Which?");
+});

@@ -160,7 +160,7 @@ function renderThread(task) {
 // Rebuilt only for a new question, so a refresh never wipes a half-typed answer.
 function renderAnswerBox(task) {
   const run = task.thread.find((entry) => entry.type === "run" && entry.run.status === "needs_input")?.run || null;
-  const changed = run?.questionId !== state.waitingRun?.questionId;
+  const changed = run?.jobId !== state.waitingRun?.jobId || run?.questionId !== state.waitingRun?.questionId;
   state.waitingRun = run;
   $("answerBox").hidden = !run;
   if (!run || !changed) return;

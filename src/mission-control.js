@@ -82,6 +82,15 @@ function describeChild(child) {
   };
 }
 
+function describeQuestion(question) {
+  return {
+    question: clip(question?.prompt, MISSION_LIMITS.questionChars),
+    questionId: String(question?.id || ""),
+    questionDetails: clip(question?.details, MISSION_LIMITS.questionChars),
+    choices: Array.isArray(question?.choices) ? question.choices.map(String) : []
+  };
+}
+
 // Copies what the thread needs, because the queue drops finished jobs after a few hours.
 export function snapshotMissionRun(job, children = []) {
   const status = missionRunStatus(job.status);
@@ -95,10 +104,7 @@ export function snapshotMissionRun(job, children = []) {
     totalTokens: usage ? usage.totalTokens : 0,
     files: (Array.isArray(job.gitTouchedPaths) ? job.gitTouchedPaths : []).slice(0, MISSION_LIMITS.files).map(String),
     mayHaveChangedMore: Boolean(job.gitTouchAll) || (job.gitTouchedPaths?.length || 0) > MISSION_LIMITS.files,
-    question: status === "needs_input" ? clip(job.question?.prompt, MISSION_LIMITS.questionChars) : "",
-    questionId: status === "needs_input" ? String(job.question?.id || "") : "",
-    questionDetails: status === "needs_input" ? clip(job.question?.details, MISSION_LIMITS.questionChars) : "",
-    choices: status === "needs_input" && Array.isArray(job.question?.choices) ? job.question.choices.map(String) : [],
+    ...describeQuestion(status === "needs_input" ? job.question : null),
     summary: status === "completed" ? clip(job.result?.reply, MISSION_LIMITS.summaryChars) : "",
     reply: status === "completed" ? clip(job.result?.reply, MISSION_LIMITS.replyChars) : "",
     error: ["failed", "cancelled"].includes(status) ? clip(job.error?.message, MISSION_LIMITS.summaryChars) : "",
@@ -242,13 +248,15 @@ export function summarizeMissionTask(task) {
   };
 }
 
-export function describeMissionTask(task, liveChildren = []) {
+export function describeMissionTask(task, liveChildren = [], findJob = () => null) {
   const thread = (Array.isArray(task.thread) ? task.thread : []).map((entry) => {
     if (entry.type !== "run") return entry;
     const live = liveChildren.filter((child) => child.parentId === entry.run.jobId).map(describeChild);
     const liveIds = new Set(live.map((child) => child.id));
     const children = [...live, ...(entry.run.children || []).filter((child) => !liveIds.has(child.id))];
-    return { ...entry, run: { ...entry.run, children } };
+    // Runs saved before questions kept their choices take them from the live job.
+    const job = entry.run.status === "needs_input" ? findJob(entry.run.jobId) : null;
+    return { ...entry, run: { ...entry.run, ...(job?.question ? describeQuestion(job.question) : {}), children } };
   });
   return { ...summarizeMissionTask(task), thread };
 }

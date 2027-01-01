@@ -10404,7 +10404,7 @@ app.post("/api/mission-control/tasks", async (req, res) => {
 function missionTaskResponse(req, task) {
   const workspaceCode = getWorkspaceContext().code;
   const children = [...subagentJobStore.values()].filter((job) => job.workspaceCode === workspaceCode && resourceOwnerAllowed(req, job));
-  return publicMissionControlItem(describeMissionTask(task, children));
+  return publicMissionControlItem(describeMissionTask(task, children, (id) => chatJobStore.get(id)));
 }
 
 app.get("/api/mission-control/tasks/:taskId", async (req, res) => {
