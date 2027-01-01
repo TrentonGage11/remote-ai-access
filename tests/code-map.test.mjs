@@ -225,6 +225,22 @@ test("code map prefers files of the importing language and keeps # aliases", asy
   assert.deepEqual(file("main.ts").linksTo, ["src/util.ts"]);
 });
 
+test("code map uses package entry points and keeps aliases inside their project", async () => {
+  const alias = 'import util from "@/util";\n';
+  const { file } = await mapOf({
+    "tsconfig.json": '{ "compilerOptions": { "paths": { "@/*": ["./shared/*"] } } }',
+    "shared/util.ts": "",
+    "alone/tsconfig.json": "{}", "alone/main.ts": alias,
+    "child/tsconfig.json": '{ "extends": "../tsconfig.json" }', "child/main.ts": alias,
+    "run.cjs": 'require("./lib");\nrequire("./built");\n',
+    "lib/package.json": '{ "main": "actual" }', "lib/actual.js": "", "lib/index.js": "",
+    "built/package.json": '{ "main": "dist/out.js" }', "built/index.js": ""
+  });
+  assert.deepEqual(file("alone/main.ts").linksTo, []);
+  assert.deepEqual(file("child/main.ts").linksTo, ["shared/util.ts"]);
+  assert.deepEqual(file("run.cjs").linksTo, ["built/index.js", "lib/actual.js"]);
+});
+
 test("code map follows TypeScript and Python when two files match one import", async () => {
   const { file } = await mapOf({
     "main.ts": 'import util from "./util.js";\ntype Foo = import("./types").Foo;\n',
