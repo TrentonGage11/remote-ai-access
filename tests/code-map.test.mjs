@@ -180,3 +180,15 @@ test("code map prefers files of the importing language and keeps # aliases", asy
   assert.deepEqual(file("main.cjs").linksTo, ["src/util.js"]);
   assert.deepEqual(file("main.ts").linksTo, ["src/util.ts"]);
 });
+
+test("code map follows TypeScript and Python when two files match one import", async () => {
+  const { file } = await mapOf({
+    "main.ts": 'import util from "./util.js";\ntype Foo = import("./types").Foo;\n',
+    "main.js": 'import util from "./util.js";\n',
+    "util.js": "", "util.ts": "", "types.ts": "export type Foo = 1;\n",
+    "run.py": "import foo\n", "foo.py": "", "foo/__init__.py": ""
+  });
+  assert.deepEqual(file("main.ts").linksTo, ["types.ts", "util.ts"]);
+  assert.deepEqual(file("main.js").linksTo, ["util.js"]);
+  assert.deepEqual(file("run.py").linksTo, ["foo/__init__.py"]);
+});

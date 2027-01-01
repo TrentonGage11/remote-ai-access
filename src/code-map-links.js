@@ -72,12 +72,10 @@ function readConfigs(configs) {
 
 function resolveJsPath(candidate, paths, order) {
   if (candidate === null) return null;
-  if (paths.has(candidate)) return candidate;
   const extension = path.posix.extname(candidate);
-  for (const replacement of TS_SOURCE_EXTENSIONS[extension] || []) {
-    const source = candidate.slice(0, -extension.length) + replacement;
-    if (paths.has(source)) return source;
-  }
+  const sources = (TS_SOURCE_EXTENSIONS[extension] || []).map((replacement) => candidate.slice(0, -extension.length) + replacement);
+  // TypeScript reads "./a.js" as its source a.ts even when the emitted file exists; Node reads the file itself.
+  for (const exact of order === TS_RESOLVE_ORDER ? [...sources, candidate] : [candidate, ...sources]) if (paths.has(exact)) return exact;
   if (candidate) for (const suffix of order) if (paths.has(candidate + suffix)) return candidate + suffix;
   for (const suffix of order) {
     const index = path.posix.join(candidate, `index${suffix}`);
@@ -121,9 +119,10 @@ function resolveJs(source, filePath, context) {
 
 function pythonModule(base, paths) {
   if (base === null) return null;
-  if (base && paths.has(`${base}.py`)) return `${base}.py`;
+  // Python loads a package before a module file of the same name.
   const packageFile = path.posix.join(base, "__init__.py");
-  return paths.has(packageFile) ? packageFile : null;
+  if (paths.has(packageFile)) return packageFile;
+  return base && paths.has(`${base}.py`) ? `${base}.py` : null;
 }
 
 function resolvePython(source, filePath, imports, context) {

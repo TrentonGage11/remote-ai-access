@@ -92,6 +92,7 @@ function collectAstImports(ast) {
   const visit = (node) => {
     if (!node || typeof node !== "object") return;
     if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration", "ImportExpression"].includes(node.type)) add(node.source, node);
+    if (node.type === "TSImportType") add(node.source || node.argument?.literal, node);
     if (node.type === "TSExternalModuleReference") add(node.expression, node);
     if (node.type === "CallExpression" && node.callee?.type === "Identifier" && node.callee.name === "require") add(node.arguments?.[0], node);
     for (const [key, value] of Object.entries(node)) {
