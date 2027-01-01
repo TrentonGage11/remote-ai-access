@@ -169,3 +169,14 @@ test("code map reads imports of large JS files without slowing down on long comm
   assert.deepEqual(file("big.js").linksTo, ["a.js", "b.js"]);
   assert.ok(performance.now() - started < 5000);
 });
+
+test("code map prefers files of the importing language and keeps # aliases", async () => {
+  const { file } = await mapOf({
+    "tsconfig.json": '{ "compilerOptions": { "paths": { "#lib/*": ["./src/*"] } } }',
+    "main.cjs": 'const util = require("./src/util");\n',
+    "main.ts": 'import util from "#lib/util";\n',
+    "src/util.js": "", "src/util.ts": ""
+  });
+  assert.deepEqual(file("main.cjs").linksTo, ["src/util.js"]);
+  assert.deepEqual(file("main.ts").linksTo, ["src/util.ts"]);
+});
