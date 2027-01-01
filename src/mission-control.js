@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isValidTimeZone } from "./agent-recipe-schedule.js";
 import { normalizeTokenUsage } from "./usage-ledger.js";
 
 // Pure helpers for Mission Control records. The server owns storage and access
@@ -182,6 +183,40 @@ export function missionRunBlock(task, agent) {
   if (runEntries(task).some(isActiveRun)) return "This task already has a run in progress.";
   if (agent?.status === "paused") return `${agent.name} is paused. Resume it, or assign the task to another agent.`;
   return "";
+}
+
+// Unattended runs cost money, so a repeat runs at most every 15 minutes.
+export function readMissionRepeat(input) {
+  const kind = String(input?.kind || "").trim().toLowerCase();
+  if (kind === "interval") {
+    const intervalMinutes = Number(input.intervalMinutes);
+    if (!Number.isInteger(intervalMinutes) || intervalMinutes < 15 || intervalMinutes > 30 * 24 * 60) {
+      throw new Error("intervalMinutes must be a whole number from 15 to 43200");
+    }
+    return { kind, intervalMinutes, timeZone: "UTC" };
+  }
+  if (kind === "daily") {
+    const dailyTime = String(input.dailyTime || "");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dailyTime)) throw new Error("dailyTime must use HH:MM");
+    const timeZone = String(input.timeZone || "UTC");
+    if (!isValidTimeZone(timeZone)) throw new Error("timeZone is invalid");
+    return { kind, dailyTime, timeZone };
+  }
+  throw new Error("kind must be interval or daily");
+}
+
+export function describeMissionRepeat(schedule) {
+  if (!schedule) return null;
+  const { kind, intervalMinutes, dailyTime, timeZone, provider, model, toolProfile, instructions } = schedule;
+  return {
+    kind, intervalMinutes, dailyTime, timeZone, provider, model, toolProfile,
+    instructions: instructions || "",
+    enabled: Boolean(schedule.enabled),
+    nextRunAt: schedule.nextRunAt || null,
+    lastRunAt: schedule.lastRunAt || null,
+    lastSkippedAt: schedule.lastSkippedAt || null,
+    lastSkipReason: schedule.lastSkipReason || ""
+  };
 }
 
 // A board run has no chat history, so the message carries what the agent needs to know.

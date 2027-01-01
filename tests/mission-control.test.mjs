@@ -6,9 +6,11 @@ import {
   buildMissionRunMessage,
   applyMissionRun,
   describeMissionAgent,
+  describeMissionRepeat,
   describeMissionTask,
   lostMissionRun,
   missionRunBlock,
+  readMissionRepeat,
   snapshotMissionRun,
   staleMissionRuns,
   summarizeMissionTask,
@@ -242,4 +244,19 @@ test("a question saved without its choices takes them from the live job", () => 
   const shown = (findJob) => describeMissionTask(db.tasks[0], [], findJob).thread.find((entry) => entry.type === "run").run;
   assert.deepEqual([shown(() => ({ question })).questionId, shown(() => ({ question })).choices], ["q-1", ["a", "b"]]);
   assert.equal(shown(() => undefined).question, "Which?");
+});
+
+test("a repeat accepts only a sensible interval or a daily time", () => {
+  assert.deepEqual(readMissionRepeat({ kind: "interval", intervalMinutes: 360, dailyTime: "x" }), { kind: "interval", intervalMinutes: 360, timeZone: "UTC" });
+  assert.deepEqual(readMissionRepeat({ kind: "daily", dailyTime: "09:30", timeZone: "America/New_York" }), { kind: "daily", dailyTime: "09:30", timeZone: "America/New_York" });
+  for (const bad of [{}, { kind: "once" }, { kind: "interval" }, { kind: "interval", intervalMinutes: 1 }, { kind: "interval", intervalMinutes: 90000 }, { kind: "daily", dailyTime: "9am" }, { kind: "daily", dailyTime: "09:30", timeZone: "Mars/Base" }]) {
+    assert.throws(() => readMissionRepeat(bad));
+  }
+});
+
+test("a repeat is described without its owner or internal state", () => {
+  assert.equal(describeMissionRepeat(null), null);
+  const shown = describeMissionRepeat({ kind: "interval", intervalMinutes: 60, enabled: true, ownerSub: "someone", workspaceCode: "main", timer: {}, lastSkipReason: "Ada is paused." });
+  assert.equal(shown.lastSkipReason, "Ada is paused.");
+  assert.equal("ownerSub" in shown || "timer" in shown || "workspaceCode" in shown, false);
 });
