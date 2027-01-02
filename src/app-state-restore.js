@@ -18,7 +18,7 @@ try {
   console.log(`Backup made ${result.createdAt}: ${result.files.length} file(s)`);
   for (const item of result.files) console.log(`  ${item.name} (${item.size} bytes)`);
   for (const item of result.omitted) console.log(`Not in this backup, over the size limit: ${item.name} (${item.size} bytes)`);
-  for (const name of result.damaged) console.log(`Already damaged when it was backed up: ${name}`);
+  for (const name of result.damaged) console.log(`Already damaged or missing when it was backed up: ${name}`);
   for (const note of result.notes || []) console.log(note);
   if (action === "extract") console.log(`Extracted to ${target}. Live data was not changed.`);
 } catch (error) {

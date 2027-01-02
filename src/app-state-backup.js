@@ -26,8 +26,8 @@ const CHUNK_BYTES = 256 * 1024;
 const JSON_READ_ATTEMPTS = 4;
 
 // Small records come first, so a large share snapshot cannot use up their room.
-// The share list comes before its snapshots: a share created in between only
-// adds an unused snapshot.
+// The share list is read before its snapshots are listed: a share created in
+// between only adds an unused snapshot.
 const SOURCES = [
   { key: "settings", name: "settings-db.json", json: true },
   { key: "missionControl", name: "mission-control.json", json: true },
@@ -49,13 +49,13 @@ function isKnownEntry(name) {
   return source.files ? source.files.test(second || "") : second === undefined;
 }
 
-async function listSourceFiles(paths) {
-  const found = [];
+// Lists each folder only when the files before it have been read.
+async function* listSourceFiles(paths) {
   for (const source of SOURCES) {
     const location = paths[source.key];
     if (!location) continue;
     if (!source.files) {
-      found.push({ name: source.name, file: location, json: source.json });
+      yield { name: source.name, file: location, json: source.json };
       continue;
     }
     const entries = await fs.readdir(location, { withFileTypes: true }).catch((error) => {
@@ -64,11 +64,18 @@ async function listSourceFiles(paths) {
     });
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       if (entry.isFile() && source.files.test(entry.name)) {
-        found.push({ name: `${source.name}/${entry.name}`, file: path.join(location, entry.name), json: source.json });
+        yield { name: `${source.name}/${entry.name}`, file: path.join(location, entry.name), json: source.json };
       }
     }
   }
-  return found;
+}
+
+// Snapshots that live encrypted shares need.
+function expectedSnapshots(content) {
+  const { shares } = JSON.parse(content.toString("utf8")) || {};
+  return (Array.isArray(shares) ? shares : [])
+    .filter((share) => share?.encryptedFile && !share.revokedAt && !(Date.parse(share.expiresAt) <= Date.now()))
+    .map((share) => `file-share-data/${share.encryptedFile}`);
 }
 
 async function openSource(file) {
@@ -116,7 +123,8 @@ function encodeEntry(entry) {
 }
 
 async function* readRecords(sources, maxBytes, summary) {
-  for (const { name, file, json } of sources) {
+  const missing = new Set();
+  for await (const { name, file, json } of sources) {
     const remaining = maxBytes - summary.bytes;
     if (json) {
       const source = await readJsonSource(file, remaining);
@@ -126,12 +134,14 @@ async function* readRecords(sources, maxBytes, summary) {
         continue;
       }
       if (source.damaged) summary.damaged.push(name);
+      else if (name === "file-shares.json") for (const snapshot of expectedSnapshots(source.content)) missing.add(snapshot);
       yield encodeEntry({ name, size: source.size });
       yield source.content;
       summary.bytes += source.size;
     } else {
       const source = await openSource(file);
       if (!source) continue;
+      missing.delete(name);
       try {
         if (source.size > remaining) {
           summary.omitted.push({ name, size: source.size });
@@ -153,12 +163,13 @@ async function* readRecords(sources, maxBytes, summary) {
     }
     summary.files += 1;
   }
+  summary.damaged.push(...missing);
   yield encodeEntry({ end: true, createdAt: summary.createdAt, files: summary.files, omitted: summary.omitted, damaged: summary.damaged });
 }
 
 export async function writeAppStateArchive(output, { paths, passphrase, maxBytes, signal, createdAt = new Date().toISOString() }) {
   const summary = { createdAt, files: 0, bytes: 0, omitted: [], damaged: [] };
-  const sources = await listSourceFiles(paths);
+  const sources = listSourceFiles(paths);
   const salt = randomBytes(SALT_BYTES);
   const iv = randomBytes(IV_BYTES);
   const header = Buffer.concat([MAGIC, salt, iv]);

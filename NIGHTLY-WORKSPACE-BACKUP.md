@@ -123,7 +123,7 @@ The file holds API keys and chats, so it is only written when an encryption key 
 
 **Keep a copy of the key away from the server.** A backup cannot be opened without the key it was made with. If you change the key, keep the old one for as long as you keep the older files.
 
-After a restart, `/api/tools` reports `workspaceBackups.appData` as `ready`. Each run logs `Nightly app data backup` with a status of `ok`, `partial` or `skipped`. `partial` means the file was written, but something was over the size limit (`omitted`) or was already damaged (`damaged`). Retention pruning does not run after a partial backup.
+After a restart, `/api/tools` reports `workspaceBackups.appData` as `ready`. Each run logs `Nightly app data backup` with a status of `ok`, `partial` or `skipped`. `partial` means the file was written, but something was over the size limit (`omitted`) or was already damaged or missing (`damaged`). Retention pruning does not run after a partial backup.
 
 ### Check or restore it
 

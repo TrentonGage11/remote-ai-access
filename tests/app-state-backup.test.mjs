@@ -143,6 +143,25 @@ test("files over the size limit and damaged files are reported, and old backups 
   await assert.rejects(fs.access(old), { code: "ENOENT" });
 });
 
+test("a share created during the backup keeps its snapshot, and a lost snapshot is reported", linuxOnly, async (t) => {
+  const { root, write, archive, run } = await setup(t);
+  const share = (id, extra) => ({ id, encryptedFile: `${id}.enc`, expiresAt: "2999-01-01T00:00:00.000Z", ...extra });
+  const [fresh, lost, revoked, expired] = ["ab", "cd", "ef", "12"].map((pair) => pair.repeat(12));
+  // Damaged settings are read again for a while, which leaves time to add the share.
+  await write("settings-db.json", "{ damaged");
+  const running = run();
+  await sleep(150);
+  await write(`file-share-data/${fresh}.enc`, "snapshot");
+  await write("file-shares.json", { shares: [
+    share(fresh), share(lost), share(revoked, { revokedAt: "2026-12-01T00:00:00.000Z" }), share(expired, { expiresAt: "2026-12-01T00:00:00.000Z" })
+  ] });
+  const { appState } = await running;
+  assert.equal(appState.status, "partial");
+  assert.deepEqual(appState.damaged, ["settings-db.json", `file-share-data/${lost}.enc`]);
+  await extractAppStateArchive(archive, path.join(root, "restored"), { passphrase });
+  assert.equal(await fs.readFile(path.join(root, "restored", "file-share-data", `${fresh}.enc`), "utf8"), "snapshot");
+});
+
 test("an app data failure leaves no partial file and keeps the run completed", linuxOnly, async (t) => {
   const { config, write, archive, run } = await setup(t, { WORKSPACE_BACKUP_APP_STATE_TIMEOUT_MS: "1" });
   await write("usage.jsonl", randomBytes(8 * 1024 * 1024));
