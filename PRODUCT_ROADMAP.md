@@ -370,6 +370,7 @@ artifacts, and evidence-backed pass/fail criteria instead of leaderboard scores.
 - Declarative deployment preview, action-bound one-time approvals, and root-owned static activation/rollback are deployed and verified in production. Activation uses immutable releases, fixed Apache templates, a root-owned registry, SPKI-pinned health checks, and automatic failure restoration. Next add similarly bounded Node services; do not grant agents unrestricted SSH or Cloudflare credentials. See [AGENT_DEPLOYMENT_PROFILE.md](AGENT_DEPLOYMENT_PROFILE.md).
 - Queue state and Saved Recipe schedules are durable across service restarts.
 - Retention controls cover audit logs, workspace backups, usage ledgers, queue results, activity timelines, and exported evidence. Configure `ACTIVITY_RETENTION_DAYS` and `EVIDENCE_RETENTION_DAYS` alongside the existing audit/usage settings.
+- Nightly backups cover workspace Git branches and, when an encryption key is set, app data: settings, server chat archives, shares, schedules and Mission Control. The app data part is implemented and tested locally but not deployed yet.
 
 ## Recommended follow-on order
 

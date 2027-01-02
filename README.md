@@ -112,6 +112,7 @@ Small web app you can host on an approved domain. It keeps provider API keys on 
 - `FILE_SHARE_ENCRYPTION_SECRET`: long server secret required to create encrypted share snapshots
 - `SANDBOX_GIT_USER_NAME`, `SANDBOX_GIT_USER_EMAIL`: git commit identity for sandbox snapshots
 - Nightly Git backups are disabled by default. See [configuration and the production runbook](NIGHTLY-WORKSPACE-BACKUP.md).
+- `WORKSPACE_BACKUP_ENCRYPTION_KEY`: lets the nightly run also back up app data (settings, chats, shares, Mission Control) in one encrypted file. See [App data backup](NIGHTLY-WORKSPACE-BACKUP.md#app-data-backup).
 - From WSL, run `bash scripts/deploy-production.sh` after committing to push and deploy a clean release. It stages runtime files, backs up the live copies, restarts `remote-ai-access`, and records the deployed commit; it does not touch `.env` or sandbox state.
 
 ## File Lab features

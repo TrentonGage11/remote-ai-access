@@ -19,7 +19,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, timi
 import { pipeline } from "stream/promises";
 import { resolveProviderMessageContext } from "./chat-context.js";
 import { buildBoundedAgentConversation, serializeBoundedToolOutput } from "./compatible-agent-context.js";
-import { createNightlyWorkspaceBackup, readNightlyBackupConfig } from "./nightly-workspace-backup.js";
+import { appStateBackupStatus, createNightlyWorkspaceBackup, readNightlyBackupConfig } from "./nightly-workspace-backup.js";
 import {
   assertGitBranchName,
   assertGitRemoteName,
@@ -198,7 +198,6 @@ const requireWorkspaceAllowList = String(process.env.WORKSPACE_REQUIRE_ALLOWLIST
 const enableAutoSessionBranching = String(process.env.ENABLE_AUTO_SESSION_BRANCH || "false").trim().toLowerCase() === "true";
 const sessionBranchPrefixRaw = String(process.env.SESSION_BRANCH_PREFIX || "session").trim().toLowerCase() || "session";
 const sessionBranchPrefix = sessionBranchPrefixRaw.replace(/[^a-z0-9/_-]/g, "").replace(/^\/+|\/+$/g, "") || "session";
-const nightlyBackupConfig = readNightlyBackupConfig(process.env, { sandboxRoot: sandboxBaseRoot });
 const workspaceGitRemoteRoot = path.resolve(process.env.WORKSPACE_GIT_REMOTE_ROOT || path.join(sandboxBaseRoot, "workspace-remotes"));
 const workspaceGitRemoteName = String(process.env.WORKSPACE_GIT_REMOTE_NAME || "origin").trim() || "origin";
 const workspaceGitSshHost = String(process.env.WORKSPACE_GIT_SSH_HOST || "").trim();
@@ -545,6 +544,22 @@ async function loadCodeMap(rootPath, rel, maxAgeMs = 60_000) {
 }
 const adminDashboardToken = String(process.env.ADMIN_DASHBOARD_TOKEN || "").trim();
 const adminSettingsDbPath = path.resolve(process.env.ADMIN_SETTINGS_DB_PATH || path.join(sandboxBaseRoot, "_admin", "settings-db.json"));
+const nightlyBackupConfig = readNightlyBackupConfig(process.env, {
+  sandboxRoot: sandboxBaseRoot,
+  appStatePaths: {
+    settings: adminSettingsDbPath,
+    missionControl: missionControlDbPath,
+    recipeSchedules: agentRecipeScheduleDbPath,
+    sessionRevocations: oidcRevocationDbPath,
+    fileShares: fileShareDbPath,
+    chatJobs: chatJobDbPath,
+    chatArchives: chatArchiveRoot,
+    usageLedger: usageLedgerPath,
+    fileShareData: fileShareDataRoot
+  }
+});
+// Only the backup needs this key. Keep it from every process the app starts.
+delete process.env.WORKSPACE_BACKUP_ENCRYPTION_KEY;
 let adminSettingsCache = null;
 let adminSettingsLoaded = false;
 
@@ -11424,7 +11439,8 @@ app.get("/api/tools", (req, res) => {
       enabled: nightlyBackupConfig.enabled,
       utcHour: nightlyBackupConfig.utcHour,
       pruneOld: nightlyBackupConfig.pruneOld,
-      retentionDays: nightlyBackupConfig.retentionDays
+      retentionDays: nightlyBackupConfig.retentionDays,
+      appData: appStateBackupStatus(nightlyBackupConfig)
     },
     retention: {
       auditDays: auditRetentionDays,

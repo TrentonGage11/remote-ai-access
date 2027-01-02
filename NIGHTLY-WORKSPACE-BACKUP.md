@@ -1,5 +1,7 @@
 # Nightly workspace Git backups
 
+The nightly run makes two kinds of backup: a Git bundle for each workspace, and one encrypted file with the app's own data ([App data backup](#app-data-backup)).
+
 Nightly backups are opt-in on Linux. Each published file is a standalone Git bundle at `<backup-root>/<workspace>/<UTC-date>.bundle`. Bundles contain local branch heads, including local session branches, and their reachable history. A shallow or partial workspace with missing history is skipped. Remote-tracking refs, tags, stashes, detached commits outside those branches, and uncommitted files require separate coverage. Ordinary file exports omit `.git`. The explicit Git-history option for portable workspace exports uses its existing format and restore flow.
 
 ## Configuration and migration
@@ -91,6 +93,71 @@ git -C "$restore" switch --detach nightly/main
 ```
 
 The same branch fetch works with the earlier all-refs bundles. To roll back production, keep the explicit backup disable in the effective environment, restore the saved runtime files, restart the unit, and confirm web health. Leave backup files in place.
+
+## App data backup
+
+Git bundles hold committed workspace files only. The app keeps its other data outside the workspaces, so the same nightly run also writes `<backup-root>/_app-state/<UTC-date>.raastate`.
+
+| Included | Left out |
+| --- | --- |
+| Security Admin settings, including API keys and workspace codes | `.env`, provider keys and the backup key itself |
+| Mission Control goals, tasks, threads and agents | Chats kept only in a browser. Save them to the server archive first. |
+| Chat archives saved to the server, and agent run history | Uncommitted workspace files, and Git data outside local branches |
+| Saved recipes and schedules | Deployment approvals, which expire within 30 minutes |
+| Public share records and encrypted share snapshots | The source file of an unencrypted share, which stays in its workspace |
+| Usage ledger and signed-out sessions | TG11 Accounts data and deployed sites |
+
+This does not replace a server-level backup. A server-level backup covers `.env` and everything else on the machine. This one gives a dated, checked copy of the app's data that can be restored without the rest of the server. Both live on the same disk until the backup folder is copied elsewhere.
+
+### Turn it on
+
+The file holds API keys and chats, so it is only written when an encryption key is set. Without one, the run logs `encryption-key-not-set` and the workspace bundles continue as before.
+
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `WORKSPACE_BACKUP_ENCRYPTION_KEY` | empty | At least 16 characters. Create one with `openssl rand -base64 32`. |
+| `WORKSPACE_BACKUP_APP_STATE_MAX_BYTES` | `1073741824` | At most 1 GiB of app data per run, before compression. This is separate from the workspace limits. |
+| `WORKSPACE_BACKUP_APP_STATE_TIMEOUT_MS` | `600000` | Stops after 10 minutes. |
+
+`ENABLE_NIGHTLY_WORKSPACE_BACKUP`, `WORKSPACE_BACKUP_ROOT`, the UTC hour and the retention settings apply to both kinds.
+
+**Keep a copy of the key away from the server.** A backup cannot be opened without the key it was made with. If you change the key, keep the old one for as long as you keep the older files.
+
+After a restart, `/api/tools` reports `workspaceBackups.appData` as `ready`. Each run logs `Nightly app data backup` with a status of `ok`, `partial` or `skipped`. `partial` means the file was written, but something was over the size limit (`omitted`) or was already damaged (`damaged`). Retention pruning does not run after a partial backup.
+
+### Check or restore it
+
+Run these from the app folder as a user that can read the backup. The key is read from `.env` or the environment. Do not put it on the command line.
+
+```sh
+backup=/absolute/path/to/_app-state/2026-12-09.raastate
+node src/app-state-restore.js check "$backup"
+node src/app-state-restore.js extract "$backup" /absolute/path/to/new-folder
+```
+
+`extract` checks the whole file before it writes anything, refuses a folder that has files in it, and never changes live data. The folder has the layout of `<SANDBOX_ROOT>/_admin`. If any `*_DB_PATH`, `CHAT_ARCHIVE_ROOT`, `USAGE_LEDGER_PATH` or `FILE_SHARE_DATA_ROOT` setting points elsewhere, copy that item there instead.
+
+To put the data back, with the default paths:
+
+```sh
+restored=/absolute/path/to/new-folder
+cd /opt/remote-ai-access
+sudo systemctl stop remote-ai-access.service
+sudo cp -a sandbox/_admin "sandbox/_admin.before-restore-$(date -u +%Y%m%dT%H%M%SZ)"
+sudo cp -R "$restored"/. sandbox/_admin/
+sudo chown -R remote-ai-access:remote-ai-access sandbox/_admin
+sudo systemctl start remote-ai-access.service
+```
+
+Old work does not start by itself after a restore. Runs that were queued are cancelled, overdue repeating schedules move to their next time, overdue one-time schedules are turned off, and Git triggers watch from the restore onward.
+
+A restore also brings back what was removed after the backup was made. Review these before you open the app to others:
+
+- API keys and workspace codes that were deleted or changed.
+- Public shares that were revoked.
+- Sessions that were signed out since. Change `TG11_OIDC_SESSION_SECRET` to end all TG11 sessions.
+
+Encrypted shares and saved share links also need the same `FILE_SHARE_ENCRYPTION_SECRET` as before.
 
 ## systemd containment
 
