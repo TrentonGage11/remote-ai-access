@@ -3,11 +3,14 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { APP_STATE_EXTENSION, MIN_PASSPHRASE_CHARS, writeAppStateArchive } from "./app-state-backup.js";
 
 const MIB = 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const MAX_LOG_CHARS = 512;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// Workspace codes cannot start with an underscore, so this folder is never one.
+const APP_STATE_DIR = "_app-state";
 
 function integer(value, fallback, min, max = Number.MAX_SAFE_INTEGER) {
   if (!String(value ?? "").trim()) return fallback;
@@ -15,7 +18,7 @@ function integer(value, fallback, min, max = Number.MAX_SAFE_INTEGER) {
   return Number.isSafeInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
 }
 
-export function readNightlyBackupConfig(env, { sandboxRoot }) {
+export function readNightlyBackupConfig(env, { sandboxRoot, appStatePaths = null }) {
   return {
     enabled: String(env.ENABLE_NIGHTLY_WORKSPACE_BACKUP).trim().toLowerCase() === "true",
     workspacesRoot: path.join(sandboxRoot, "workspaces"),
@@ -27,7 +30,11 @@ export function readNightlyBackupConfig(env, { sandboxRoot }) {
     nightlyTimeoutMs: integer(env.WORKSPACE_BACKUP_NIGHTLY_TIMEOUT_MS, 600_000, 1, DAY_MS - 1),
     gitMemoryBytes: integer(env.WORKSPACE_BACKUP_GIT_MEMORY_BYTES, 256 * MIB, 32 * MIB, 256 * MIB),
     pruneOld: String(env.WORKSPACE_BACKUP_PRUNE_OLD).trim().toLowerCase() === "true",
-    retentionDays: integer(env.WORKSPACE_BACKUP_RETENTION_DAYS, 21, 1, 365)
+    retentionDays: integer(env.WORKSPACE_BACKUP_RETENTION_DAYS, 21, 1, 365),
+    appStatePaths,
+    appStateKey: String(env.WORKSPACE_BACKUP_ENCRYPTION_KEY || "").trim(),
+    appStateMaxBytes: integer(env.WORKSPACE_BACKUP_APP_STATE_MAX_BYTES, 1024 * MIB, 1),
+    appStateTimeoutMs: integer(env.WORKSPACE_BACKUP_APP_STATE_TIMEOUT_MS, 600_000, 1, DAY_MS - 1)
   };
 }
 
@@ -138,11 +145,11 @@ function createGitBundle(repoRoot, outputFd, { maxBytes, timeoutMs, gitMemoryByt
   });
 }
 
-async function pruneOldBundles(backupDir, retentionDays) {
+async function pruneOldBackups(backupDir, retentionDays, extension) {
   const cutoff = Date.now() - retentionDays * DAY_MS;
   const entries = await fs.readdir(backupDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".bundle")) continue;
+    if (!entry.isFile() || !entry.name.endsWith(extension)) continue;
     const file = path.join(backupDir, entry.name);
     const stat = await fs.stat(file).catch(() => null);
     if (stat && stat.mtimeMs < cutoff) await fs.unlink(file).catch(() => {});
@@ -196,7 +203,7 @@ async function backupRepository(config, { code, root }, { date, deadline, remain
           // Publish only a completed file, without replacing a same-day bundle.
           await fs.link(stagingFile, bundlePath);
           if (config.pruneOld) {
-            await pruneOldBundles(backupDir, config.retentionDays).catch((error) => {
+            await pruneOldBackups(backupDir, config.retentionDays, ".bundle").catch((error) => {
               logger.error("Nightly workspace backup retention failed", JSON.stringify({ workspace: code, error: logText(error.message) }));
             });
           }
@@ -228,6 +235,72 @@ async function backupRepository(config, { code, root }, { date, deadline, remain
   };
 }
 
+export function appStateBackupStatus(config) {
+  if (!config.enabled) return "disabled";
+  if (!config.appStatePaths) return "not-configured";
+  if (!config.appStateKey) return "encryption-key-not-set";
+  return config.appStateKey.length < MIN_PASSPHRASE_CHARS ? "encryption-key-too-short" : "ready";
+}
+
+async function backupAppState(config, { date, logger }) {
+  const started = performance.now();
+  const backupDir = path.join(config.backupRoot, APP_STATE_DIR);
+  const archivePath = path.join(backupDir, `${date}${APP_STATE_EXTENSION}`);
+  const readiness = appStateBackupStatus(config);
+  let reason = readiness === "ready" ? "" : readiness;
+  let diagnostic = "";
+  let summary = null;
+  let bytesWritten = 0;
+  let stagingFile;
+  let output;
+  try {
+    if (!reason && await exists(archivePath)) reason = "already-backed-up";
+    if (!reason) {
+      await fs.mkdir(backupDir, { recursive: true, mode: 0o700 });
+      stagingFile = path.join(backupDir, `.nightly-${randomUUID()}.partial`);
+      output = await fs.open(stagingFile, "wx", 0o600);
+      summary = await writeAppStateArchive(output, {
+        paths: config.appStatePaths,
+        passphrase: config.appStateKey,
+        maxBytes: config.appStateMaxBytes,
+        signal: AbortSignal.timeout(config.appStateTimeoutMs)
+      });
+      await output.sync();
+      ({ size: bytesWritten } = await output.stat());
+      await fs.link(stagingFile, archivePath);
+      // An incomplete copy must not push out an older complete one.
+      if (config.pruneOld && !summary.omitted.length && !summary.damaged.length) {
+        await pruneOldBackups(backupDir, config.retentionDays, APP_STATE_EXTENSION).catch((error) => {
+          logger.error("Nightly app data backup retention failed", logText(error.message));
+        });
+      }
+    }
+  } catch (error) {
+    reason = error.name === "AbortError" || error.name === "TimeoutError" ? "timeout" : error.code === "EEXIST" ? "already-backed-up" : "backup-failed";
+    diagnostic = error.message;
+  } finally {
+    if (output) {
+      try {
+        await output.close();
+        await fs.unlink(stagingFile);
+      } catch (error) {
+        logger.error("Nightly app data backup temporary file cleanup failed", logText(error.message));
+      }
+    }
+  }
+  const incomplete = !reason && (summary.omitted.length > 0 || summary.damaged.length > 0);
+  return {
+    status: reason ? "skipped" : incomplete ? "partial" : "ok",
+    reason: reason || null,
+    durationMs: Math.round(performance.now() - started),
+    files: reason ? 0 : summary.files,
+    bytesWritten,
+    omitted: reason ? [] : summary.omitted.map((item) => item.name).slice(0, 20),
+    damaged: reason ? [] : summary.damaged.slice(0, 20),
+    error: logText(diagnostic)
+  };
+}
+
 export function createNightlyWorkspaceBackup(config, { logger = console, setTimer = setTimeout } = {}) {
   let running = false;
   let scheduled = false;
@@ -255,7 +328,10 @@ export function createNightlyWorkspaceBackup(config, { logger = console, setTime
           results.push(result);
           logger.log("Nightly workspace backup", JSON.stringify(result));
         }
-        return { status: "completed", results, bytesWritten: config.nightlyMaxBytes - remainingBytes };
+        // Runs last with its own limits, so it cannot hold back workspace backups.
+        const appState = await backupAppState(config, { date, logger });
+        logger.log("Nightly app data backup", JSON.stringify(appState));
+        return { status: "completed", results, bytesWritten: config.nightlyMaxBytes - remainingBytes, appState };
       } finally {
         await lock.close();
       }
@@ -274,9 +350,9 @@ export function createNightlyWorkspaceBackup(config, { logger = console, setTime
 
   async function runScheduledBackup() {
     try {
-      const { status, results, bytesWritten } = await run();
+      const { status, results, bytesWritten, appState } = await run();
       const ok = results.filter((item) => item.status === "ok").length;
-      logger.log("Nightly workspace backup run", JSON.stringify({ status, ok, skipped: results.length - ok, bytesWritten }));
+      logger.log("Nightly workspace backup run", JSON.stringify({ status, ok, skipped: results.length - ok, bytesWritten, appData: appState?.status || null }));
     } catch (error) {
       logger.error("Nightly workspace backup run failed", logText(error.message));
     } finally {
@@ -292,7 +368,7 @@ export function createNightlyWorkspaceBackup(config, { logger = console, setTime
     }
     scheduled = true;
     scheduleNext();
-    logger.log(`Nightly workspace backup scheduled for UTC hour ${config.utcHour}.`);
+    logger.log(`Nightly workspace backup scheduled for UTC hour ${config.utcHour}. App data: ${appStateBackupStatus(config)}.`);
   }
 
   return { run, schedule };
